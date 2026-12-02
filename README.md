@@ -629,11 +629,12 @@ reason for a local server instead of a WASM port: a second exporter implementati
 in the browser would be able to drift from the one the oracles validate, and a
 shared bug between preview and export is exactly what this project tests against.
 
-Items are listed per slot with catalogue counts, selecting one that claims a slot
-replaces whatever held that slot (a three-slot outfit evicts a torso), and the
-preview is `GLTFLoader` on the produced GLB — no VRM-specific viewer needed to see
-geometry, since a VRM is a skinned GLB. three.js is loaded from unpkg, so the page
-needs network access even though the asset pipeline does not.
+Items are shown as a thumbnail grid (three columns at 400 px), each card carrying
+its name and slot. Selecting one that claims a slot replaces whatever held that
+slot (a three-slot outfit evicts a torso), and the preview is `GLTFLoader` on the
+produced GLB — no VRM-specific viewer needed to see geometry, since a VRM is a
+skinned GLB. three.js is loaded from unpkg, so the page needs network access even
+though the asset pipeline does not.
 
 **Selection builds immediately.** There is no separate Build step: a pick or
 unpick debounces 350 ms and rebuilds, with a dirty flag so a second change during
