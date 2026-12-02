@@ -6,8 +6,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pshome_format::gltf;
-use pshome_format::mdl;
+use pshome_format::{dds, gltf, mdl, png};
 use pshome_format::pose::Pose;
 use pshome_format::rig::{Gender, Rig, AVATAR_IDS, VRM_HUMANOID};
 use pshome_format::skn;

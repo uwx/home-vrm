@@ -5,3 +5,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# Pure Rust, wasm-clean deflate for PNG textures. The only dependency in the
+# format core; see png.rs for why stored DEFLATE was not viable.
+miniz_oxide = "0.9"
