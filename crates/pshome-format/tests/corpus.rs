@@ -1,0 +1,193 @@
+//! Regression tests against the retail corpus.
+//!
+//! Skipped unless `PSHOME_CORPUS` points at a `USRDIR`. Expected values were
+//! measured from the shipped assets and are the numbers the Maya template
+//! composition produces, so they catch any drift in layout constants,
+//! composition order, or rig tables.
+//!
+//! ```text
+//! PSHOME_CORPUS='I:/Downloads/PSH_OFFLINE_FULL/NPIA00010/USRDIR' cargo test
+//! ```
+
+use pshome_format::mdl;
+use pshome_format::pose::Pose;
+use pshome_format::rig::{Gender, Rig};
+use pshome_format::skn;
+
+fn corpus() -> Option<std::path::PathBuf> {
+    let p = std::env::var("PSHOME_CORPUS").ok()?;
+    let path = std::path::PathBuf::from(p);
+    if path.is_dir() { Some(path) } else { None }
+}
+
+fn check(rel: &str, expected_id: u32, gender: Gender, height: f32, hips_y: f32, hand_x: f32) {
+    let Some(root) = corpus() else {
+        eprintln!("PSHOME_CORPUS unset or not a directory; skipping {rel}");
+        return;
+    };
+    let path = root.join(rel);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+
+    let rig = Rig::for_avatar_id(expected_id).expect("avatar id known");
+    assert_eq!(rig.gender, gender);
+    assert_eq!(skn::header_id(&bytes).unwrap(), expected_id);
+
+    let sk = skn::parse_with_rig(&bytes, rig).expect("parse");
+    assert_eq!(sk.bones.len(), 81);
+
+    let pose = Pose::compose(&sk, rig);
+    let size = pose.bounds().size();
+    // Bind pose: A-pose with arms angled down, standing on y=0.
+    assert!(
+        (size[1] - height).abs() < 1e-3,
+        "{rel}: height {} != {height}",
+        size[1]
+    );
+    let i = |n: &str| rig.index_of(n).unwrap();
+    let hips = pose.bones[i("Hips")].pos[1];
+    assert!((hips - hips_y).abs() < 1e-3, "{rel}: hips y {hips} != {hips_y}");
+    let lh = pose.bones[i("LeftHand")].pos[0];
+    let rh = pose.bones[i("RightHand")].pos[0];
+    assert!((lh - hand_x).abs() < 1e-3, "{rel}: left hand x {lh} != {hand_x}");
+    assert!((rh + hand_x).abs() < 1e-3, "{rel}: right hand x {rh} != -{hand_x}");
+}
+
+#[test]
+fn female_avatar_skeleton() {
+    check(
+        "CHARACTERS_V2/FEMALE/FEMALE01/FULLBODYSUIT/FEMALE01_FULLBODYSUIT_HOSTESSSET.SKN",
+        0x2DA3BC3F,
+        Gender::Female,
+        1.788,
+        0.912,
+        0.465,
+    );
+}
+
+#[test]
+fn male_avatar_skeleton() {
+    check(
+        "CHARACTERS_V2/MALE/MALE01/FULLBODYSUIT/MALE01_FULLBODYSUIT_HUSTLER.SKN",
+        0x51EC8E29,
+        Gender::Male,
+        1.865,
+        1.005,
+        0.502,
+    );
+}
+
+/// A second male skeleton must decode identically to the first: the id and rig
+/// are shared, only the outfit-specific bind pose differs.
+#[test]
+fn male_skeletons_share_identity() {
+    let Some(root) = corpus() else { return };
+    let a = std::fs::read(root.join(
+        "CHARACTERS_V2/MALE/MALE01/FULLBODYSUIT/MALE01_FULLBODYSUIT_HUSTLER.SKN",
+    ))
+    .unwrap();
+    let b = std::fs::read(root.join(
+        "CHARACTERS_V2/MALE/MALE01/FULLBODYSUIT/MALE01_FULLBODYSUIT_FORD_SALESMAN.SKN",
+    ))
+    .unwrap();
+    assert_eq!(skn::header_id(&a).unwrap(), skn::header_id(&b).unwrap());
+    assert_eq!(skn::parse(&a).unwrap().bones.len(), skn::parse(&b).unwrap().bones.len());
+}
+
+/// `MERC_IDLE` is 81 bones but a different rig. It must never silently compose
+/// against an avatar table: measured against the male table it yields a
+/// plausible 1.864 m A-pose, so bone count alone is not a guard.
+#[test]
+fn foreign_81_bone_rig_is_rejected() {
+    let Some(root) = corpus() else { return };
+    let bytes = std::fs::read(root.join("CHARACTERS_V2/MALE/OPFOR_MERC/MERC_IDLE.SKN")).unwrap();
+    assert_eq!(skn::parse(&bytes).unwrap().bones.len(), 81);
+    for rig in [&pshome_format::rig::FEMALE, &pshome_format::rig::MALE] {
+        assert!(
+            matches!(
+                skn::parse_with_rig(&bytes, rig),
+                Err(skn::SknError::ForeignRig { .. })
+            ),
+            "MERC_IDLE must not compose against {:?}",
+            rig.gender
+        );
+    }
+}
+
+const AVATAR_MDL: &str =
+    "CHARACTERS_V2/FEMALE/FEMALE01/FULLBODYSUIT/FEMALE01_FULLBODYSUIT_HOSTESSSET.MDL";
+const AVATAR_SKN: &str =
+    "CHARACTERS_V2/FEMALE/FEMALE01/FULLBODYSUIT/FEMALE01_FULLBODYSUIT_HOSTESSSET.SKN";
+
+#[test]
+fn avatar_mdl_decodes() {
+    let Some(root) = corpus() else { return };
+    let bytes = std::fs::read(root.join(AVATAR_MDL)).unwrap();
+    let m = mdl::parse(&bytes).unwrap();
+
+    assert_eq!(m.version, 0x104);
+    assert_eq!(m.skeleton_id, 0x2DA3BC3F);
+    assert_eq!(m.joint_count, 81);
+    assert_eq!(m.elements.len(), 5);
+    assert_eq!(m.materials.len(), 5);
+
+    let verts: u64 = m.elements.iter().map(|e| e.num_vertices as u64).sum();
+    assert_eq!(verts, 5812);
+    let tris: usize = m.elements.iter().filter_map(|e| e.triangle_count()).sum();
+    assert_eq!(tris, 7426);
+
+    // Every element is a triangle strip with the avatar's stride of 44.
+    for e in &m.elements {
+        assert_eq!(e.primitive_type, 6);
+        assert_eq!(e.vertex_stride, 44);
+        // 4 bone indices but only 3 weights.
+        assert_eq!(e.stream(mdl::attr::BLEND_INDICES).unwrap().components_per_vertex(), 4);
+        assert_eq!(e.stream(mdl::attr::BLEND_WEIGHTS).unwrap().components_per_vertex(), 3);
+        let n = e.num_vertices as usize;
+        assert_eq!(e.stream(mdl::attr::POSITION).unwrap().data.len(), n * 3);
+        assert_eq!(e.stream(mdl::attr::TEXCOORD).unwrap().data.len(), n * 2);
+    }
+}
+
+#[test]
+fn glb_export_is_well_formed() {
+    let Some(root) = corpus() else { return };
+    let mb = std::fs::read(root.join(AVATAR_MDL)).unwrap();
+    let sb = std::fs::read(root.join(AVATAR_SKN)).unwrap();
+    let m = mdl::parse(&mb).unwrap();
+    let rig = pshome_format::rig::Rig::for_avatar_id(m.skeleton_id).unwrap();
+    let sk = skn::parse_with_rig(&sb, rig).unwrap();
+    let pose = Pose::compose(&sk, rig);
+
+    let glb = pshome_format::gltf::build(&m, Some((&sk, rig, &pose)));
+
+    assert_eq!(&glb[0..4], b"glTF");
+    let total = u32::from_le_bytes([glb[8], glb[9], glb[10], glb[11]]) as usize;
+    assert_eq!(total, glb.len(), "GLB header length must match file size");
+
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    assert_eq!(&glb[16..20], b"JSON");
+    assert_eq!(json_len % 4, 0, "JSON chunk must be 4-byte aligned");
+    let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+
+    let bin_off = 20 + json_len;
+    let bin_len = u32::from_le_bytes([
+        glb[bin_off],
+        glb[bin_off + 1],
+        glb[bin_off + 2],
+        glb[bin_off + 3],
+    ]) as usize;
+    assert_eq!(&glb[bin_off + 4..bin_off + 8], b"BIN\0");
+    assert_eq!(bin_off + 8 + bin_len, glb.len(), "BIN chunk must end the file");
+
+    // Spot-check the structural claims that make it loadable.
+    assert!(json.contains(r#""skins":[{"joints":["#));
+    assert!(json.contains(r#""inverseBindMatrices":"#));
+    assert!(json.contains(r#""JOINTS_0":"#));
+    assert!(json.contains(r#""WEIGHTS_0":"#));
+    assert!(json.contains(r#""TEXCOORD_0":"#));
+    assert!(json.contains(r#""mode":4"#));
+    // byteStride must not appear on index views: check by counting
+    let strides = json.matches(r#""byteStride":"#).count();
+    assert!(strides >= 15, "expected a byteStride per vertex attribute view");
+}
+

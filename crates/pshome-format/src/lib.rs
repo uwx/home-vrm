@@ -1,0 +1,16 @@
+//! PlayStation Home asset formats.
+//!
+//! Verified against the retail corpus and the HomeHDK 1.86 art sources.
+//! Every layout constant here was derived empirically and is asserted at
+//! parse time; see `skn` for the derivation notes.
+
+pub mod gltf;
+pub mod mdl;
+pub mod pose;
+pub mod rig;
+pub mod skn;
+
+pub use mdl::{Element, Material, Mdl, MdlError, Stream};
+pub use pose::{BoneWorld, Pose};
+pub use rig::{Gender, Rig, RigBone, VRM_HUMANOID};
+pub use skn::{BoneXform, Skeleton, SknError};

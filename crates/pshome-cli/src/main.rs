@@ -1,0 +1,432 @@
+//! `pshome-cli` — skeleton inspection and validation.
+//!
+//! Phase M0 of the avatar->VRM pipeline: prove that an `SK08` skeleton decodes
+//! and composes into a human-proportioned bind pose along the correct rig.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use pshome_format::gltf;
+use pshome_format::mdl;
+use pshome_format::pose::Pose;
+use pshome_format::rig::{Gender, Rig, AVATAR_IDS, VRM_HUMANOID};
+use pshome_format::skn;
+
+fn usage() -> ! {
+    eprintln!(
+        "pshome-cli — PlayStation Home asset tooling
+
+USAGE:
+    pshome-cli skn <file.skn> [--rig female|male] [--force] [--all]
+    pshome-cli mdl <file.mdl> [--streams]
+
+ARGS:
+    <file.skn>        SK08 skeleton to decode
+    --rig <gender>    override the gender inferred from the skeleton id
+    --force           compose even if the skeleton id is unrecognised
+    --all             print every bone, not just the VRM humanoid set
+
+    <file.mdl>        HM/MR04 model to decode
+    --streams         print per-stream detail
+
+EXIT:
+    0  decoded and validated
+    1  decode error, id mismatch, or failed human-proportion check
+    2  usage error"
+    );
+    std::process::exit(2)
+}
+
+fn inspect_mdl(args: &[String]) -> ExitCode {
+    let mut path: Option<PathBuf> = None;
+    let mut show_streams = false;
+    for a in args {
+        match a.as_str() {
+            "--streams" => show_streams = true,
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            s => path = Some(PathBuf::from(s)),
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("missing <file.mdl>");
+        return ExitCode::from(2);
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let m = match mdl::parse(&bytes) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let verts: u64 = m.elements.iter().map(|e| e.num_vertices as u64).sum();
+    let tris: u64 = m.elements.iter().map(|e| e.indices.len() as u64 / 3).sum();
+    println!("file      {}", path.display());
+    println!(
+        "version   0x{:X}  skeleton 0x{:08X}  joints {}",
+        m.version, m.skeleton_id, m.joint_count
+    );
+    println!("content   {} elements, {} materials, {} verts, {} tris",
+        m.elements.len(), m.materials.len(), verts, tris);
+    println!("bound     [{:+.3}, {:+.3}, {:+.3}, {:+.3}]", m.bound[0], m.bound[1], m.bound[2], m.bound[3]);
+
+    for (i, e) in m.elements.iter().enumerate() {
+        println!(
+            "  el{i}  0x{:08X} prim={} verts={} stride={} idx={} mat=0x{:08X}",
+            e.name_hash, e.primitive_type, e.num_vertices, e.vertex_stride, e.indices.len(), e.material_hash
+        );
+        if show_streams {
+            for s in &e.streams {
+                let c = s.components_per_vertex();
+                let n = c * e.num_vertices as usize;
+                let head: Vec<String> = s.data.iter().take(4.min(n)).map(|v| format!("{v:+.4}")).collect();
+                println!(
+                    "        stream 0x{:08X} off={:<3} type={:?} size={} comps={} first=[{}]",
+                    s.name_hash, s.offset, s.component, s.size, c, head.join(", ")
+                );
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn export_glb(args: &[String]) -> ExitCode {
+    let mut mdl_path: Option<PathBuf> = None;
+    let mut skn_path: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--skn" => skn_path = it.next().map(PathBuf::from),
+            "-o" | "--out" => out = it.next().map(PathBuf::from),
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            s => mdl_path = Some(PathBuf::from(s)),
+        }
+    }
+    let (Some(mdl_path), Some(out)) = (mdl_path, out) else {
+        eprintln!("usage: pshome-cli glb <file.mdl> [--skn <file.skn>] -o <out.glb>");
+        return ExitCode::from(2);
+    };
+
+    let mdl_bytes = match std::fs::read(&mdl_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", mdl_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let m = match mdl::parse(&mdl_bytes) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // Skinning data only if a matching skeleton is supplied.
+    let mut skel_store: Option<(skn::Skeleton, &'static Rig, Pose)> = None;
+    if let Some(sp) = skn_path {
+        let sb = match std::fs::read(&sp) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", sp.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let rig = match skn::header_id(&sb).and_then(|id| {
+            Rig::for_avatar_id(id).ok_or(skn::SknError::ForeignRig {
+                found: id,
+                expected: m.skeleton_id,
+            })
+        }) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if rig.avatar_id != m.skeleton_id {
+            eprintln!(
+                "error: model expects skeleton 0x{:08X} but {} is 0x{:08X}",
+                m.skeleton_id,
+                sp.display(),
+                rig.avatar_id
+            );
+            return ExitCode::FAILURE;
+        }
+        let sk = match skn::parse_with_rig(&sb, rig) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let pose = Pose::compose(&sk, rig);
+        skel_store = Some((sk, rig, pose));
+    }
+
+    let glb = match &skel_store {
+        Some((sk, rig, pose)) => gltf::build(&m, Some((sk, rig, pose))),
+        None => gltf::build(&m, None),
+    };
+
+    if let Err(e) = std::fs::write(&out, &glb) {
+        eprintln!("cannot write {}: {e}", out.display());
+        return ExitCode::FAILURE;
+    }
+
+    println!(
+        "wrote     {} ({} bytes, {} elements, {} verts, {} tris{})",
+        out.display(),
+        glb.len(),
+        m.elements.len(),
+        m.elements.iter().map(|e| e.num_vertices as u64).sum::<u64>(),
+        m.elements.iter().filter_map(|e| e.triangle_count()).sum::<usize>(),
+        if skel_store.is_some() { ", skinned" } else { ", static" }
+    );
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        usage();
+    }
+    if args[0] != "skn" {
+        if args[0] == "mdl" {
+            return inspect_mdl(&args[1..]);
+        }
+        if args[0] == "glb" {
+            return export_glb(&args[1..]);
+        }
+        eprintln!("unknown subcommand {:?}\n", args[0]);
+        usage();
+    }
+
+    let mut path: Option<PathBuf> = None;
+    let mut explicit_rig: Option<Gender> = None;
+    let mut force = false;
+    let mut show_all = false;
+
+    let mut it = args[1..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--rig" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("female") | Some("f") => explicit_rig = Some(Gender::Female),
+                Some("male") | Some("m") => explicit_rig = Some(Gender::Male),
+                other => {
+                    eprintln!("--rig expects female|male, got {other:?}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--force" => force = true,
+            "--all" => show_all = true,
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            s => path = Some(PathBuf::from(s)),
+        }
+    }
+
+    let Some(path) = path else {
+        eprintln!("missing <file.skn>");
+        return ExitCode::from(2);
+    };
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let id = match skn::header_id(&bytes) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let rig: &'static Rig = match (explicit_rig, Rig::for_avatar_id(id)) {
+        (Some(g), known) => {
+            if !force {
+                if let Some(k) = known {
+                    if k.gender != g {
+                        eprintln!(
+                            "error: skeleton 0x{id:08X} is a {:?} avatar skeleton, but --rig says {:?}\n\
+                             pass --force to compose anyway",
+                            k.gender, g
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            Rig::for_gender(g)
+        }
+        (None, Some(k)) => k,
+        (None, None) => {
+            if !force {
+                let known: Vec<String> = AVATAR_IDS.iter().map(|i| format!("0x{i:08X}")).collect();
+                eprintln!(
+                    "error: skeleton id 0x{id:08X} is not a standard avatar rig \
+                     (known: {})\nseveral distinct 81-bone rigs exist, so bone count \
+                     alone cannot select a table; pass --rig + --force to compose anyway",
+                    known.join(", ")
+                );
+                return ExitCode::FAILURE;
+            }
+            eprintln!("warning: composing unknown skeleton 0x{id:08X} against the female rig");
+            Rig::for_gender(Gender::Female)
+        }
+    };
+
+    if let Err(e) = rig.validate() {
+        eprintln!("internal: rig table invalid: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    let sk = if force {
+        match skn::parse(&bytes) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        match skn::parse_with_rig(&bytes, rig) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+
+    if sk.bones.len() != rig.len() {
+        eprintln!(
+            "error: {} bones cannot compose against a {}-bone rig",
+            sk.bones.len(),
+            rig.len()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let pose = Pose::compose(&sk, rig);
+    let b = pose.bounds();
+    let size = b.size();
+
+    println!("file      {}", path.display());
+    println!(
+        "skeleton  0x{:08X}  ({} bones, {:?})",
+        sk.id,
+        sk.bones.len(),
+        rig.gender
+    );
+    println!(
+        "bounds    x[{:+.3},{:+.3}] y[{:+.3},{:+.3}] z[{:+.3},{:+.3}]",
+        b.min[0], b.max[0], b.min[1], b.max[1], b.min[2], b.max[2]
+    );
+    println!("size      {:.3} x {:.3} x {:.3} m", size[0], size[1], size[2]);
+
+    let hips = rig.index_of("Hips").unwrap();
+    let lh = rig.index_of("LeftHand").unwrap();
+    let rh = rig.index_of("RightHand").unwrap();
+    println!("hips y    {:.3}", pose.bones[hips].pos[1]);
+    println!(
+        "hand x    {:.3} / {:.3}  (symmetry {:.4})",
+        pose.bones[lh].pos[0],
+        pose.bones[rh].pos[0],
+        pose.bones[lh].pos[0] + pose.bones[rh].pos[0]
+    );
+
+    if show_all {
+        println!("\n  idx  parent  name                          x       y       z");
+        for i in 0..sk.bones.len() {
+            let p = rig.parent(i).map(|p| p.to_string()).unwrap_or_else(|| "-".into());
+            let q = pose.bones[i].pos;
+            println!(
+                "  {i:3}  {p:>6}  {:<28} {:+.3}  {:+.3}  {:+.3}",
+                rig.name(i),
+                q[0],
+                q[1],
+                q[2]
+            );
+        }
+    } else {
+        println!("\n  VRM humanoid mapping");
+        for (vrm, ph) in VRM_HUMANOID {
+            let i = rig.index_of(ph).expect("humanoid bone present");
+            let q = pose.bones[i].pos;
+            println!(
+                "  {vrm:<15} <- {ph:<16} {:+.3}  {:+.3}  {:+.3}",
+                q[0], q[1], q[2]
+            );
+        }
+    }
+
+    // Human-proportion assertions. These make the composition order
+    // falsifiable: a transposed quaternion multiply still yields a skeleton,
+    // but not one that is 1.4-2.1 m tall with mirrored hands. They cannot,
+    // however, distinguish rigs — that is the skeleton id's job.
+    let mut fails = Vec::new();
+    let height = size[1];
+    if !(1.4..=2.1).contains(&height) {
+        fails.push(format!("height {height:.3} m outside 1.4-2.1 m"));
+    }
+    if b.min[1].abs() > 0.05 {
+        fails.push(format!("lowest bone y {:.3} not near floor", b.min[1]));
+    }
+    let hips_y = pose.bones[hips].pos[1];
+    if !(0.7..=1.2).contains(&hips_y) {
+        fails.push(format!("hips y {hips_y:.3} outside 0.7-1.2 m"));
+    }
+    let sym = (pose.bones[lh].pos[0] + pose.bones[rh].pos[0]).abs();
+    if sym > 1e-3 {
+        fails.push(format!("hands not mirrored (sum {sym:.4})"));
+    }
+    if pose.bones[lh].pos[0] <= 0.05 {
+        fails.push("left hand is not on +x".to_string());
+    }
+    // PS Home ships an A-pose: arms angled down, not horizontal. Asserting the
+    // angle catches a wrong rotation composition that still lands the hands at
+    // a plausible height.
+    let la = rig.index_of("LeftArm").unwrap();
+    let dx = pose.bones[lh].pos[0] - pose.bones[la].pos[0];
+    let dy = pose.bones[la].pos[1] - pose.bones[lh].pos[1];
+    let arm_deg = dy.atan2(dx).to_degrees();
+    println!("arm angle {arm_deg:.1} deg below horizontal (A-pose)");
+    if !(20.0..=80.0).contains(&arm_deg) {
+        fails.push(format!("arm angle {arm_deg:.1} deg outside 20-80 (expected A-pose)"));
+    }
+
+    if fails.is_empty() {
+        println!("\nOK: bind pose validates as an A-posed human");
+        ExitCode::SUCCESS
+    } else {
+        println!();
+        for f in &fails {
+            eprintln!("FAIL: {f}");
+        }
+        ExitCode::FAILURE
+    }
+}

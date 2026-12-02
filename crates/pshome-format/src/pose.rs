@@ -1,0 +1,181 @@
+//! Bind-pose composition: local TRS along the rig tree into world space.
+//!
+//! Composition convention, established by matching the retail bind pose against
+//! the HomeHDK template tree: quaternions are `(x, y, z, w)`, rotations compose
+//! parent-then-child (`world = parent_world * local`), and translations are
+//! parent-relative. Getting the multiplication order backwards still produces a
+//! plausible-looking skeleton, so `pose` exposes [`Pose::bounds`] and callers
+//! are expected to assert human proportions (see the CLI check).
+
+use crate::rig::Rig;
+use crate::skn::Skeleton;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoneWorld {
+    /// Unit quaternion `(x, y, z, w)` in world space.
+    pub rot: [f32; 4],
+    /// World-space position in metres.
+    pub pos: [f32; 3],
+}
+
+#[derive(Clone, Debug)]
+pub struct Pose {
+    pub bones: Vec<BoneWorld>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounds {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+impl Bounds {
+    pub fn size(&self) -> [f32; 3] {
+        [self.max[0] - self.min[0], self.max[1] - self.min[1], self.max[2] - self.min[2]]
+    }
+}
+
+#[inline]
+pub fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (ax, ay, az, aw) = (a[0], a[1], a[2], a[3]);
+    let (bx, by, bz, bw) = (b[0], b[1], b[2], b[3]);
+    [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
+}
+
+/// Rotate `v` by unit quaternion `q`.
+#[inline]
+pub fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    let (vx, vy, vz) = (v[0], v[1], v[2]);
+    let tx = 2.0 * (y * vz - z * vy);
+    let ty = 2.0 * (z * vx - x * vz);
+    let tz = 2.0 * (x * vy - y * vx);
+    [
+        vx + w * tx + (y * tz - z * ty),
+        vy + w * ty + (z * tx - x * tz),
+        vz + w * tz + (x * ty - y * tx),
+    ]
+}
+
+impl Pose {
+    /// Compose the local bind pose in `sk` along the parent tree in `rig`.
+    ///
+    /// # Panics
+    /// If `sk` and `rig` disagree on bone count, or if the rig is not
+    /// topologically ordered. Both are programmer errors, checked by
+    /// [`Rig::validate`](crate::rig::Rig::validate) and `skn::parse_with_rig`.
+    pub fn compose(sk: &Skeleton, rig: &Rig) -> Pose {
+        assert_eq!(sk.bones.len(), rig.len(), "skeleton/rig bone count mismatch");
+        let n = sk.bones.len();
+        let mut out = vec![
+            BoneWorld { rot: [0.0, 0.0, 0.0, 1.0], pos: [0.0; 3] };
+            n
+        ];
+        for i in 0..n {
+            let local = sk.bones[i];
+            match rig.parent(i) {
+                None => {
+                    out[i] = BoneWorld { rot: local.rot, pos: local.trans };
+                }
+                Some(p) => {
+                    debug_assert!(p < i, "rig must be topologically ordered");
+                    let pw = out[p];
+                    let dt = quat_rotate(pw.rot, local.trans);
+                    out[i] = BoneWorld {
+                        rot: quat_mul(pw.rot, local.rot),
+                        pos: [pw.pos[0] + dt[0], pw.pos[1] + dt[1], pw.pos[2] + dt[2]],
+                    };
+                }
+            }
+        }
+        Pose { bones: out }
+    }
+
+    pub fn bounds(&self) -> Bounds {
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for b in &self.bones {
+            for k in 0..3 {
+                min[k] = min[k].min(b.pos[k]);
+                max[k] = max[k].max(b.pos[k]);
+            }
+        }
+        Bounds { min, max }
+    }
+
+    /// Inverse bind matrix as a column-major `mat4`, the form glTF requires in
+    /// `skin.inverseBindMatrices`.
+    pub fn inverse_bind(&self, i: usize) -> [[f32; 4]; 4] {
+        let b = self.bones[i];
+        // Inverse of (R, t) is (R^-1, -R^-1 t). Conjugate of a unit quat is its inverse.
+        let qi = [-b.rot[0], -b.rot[1], -b.rot[2], b.rot[3]];
+        let t = [-b.pos[0], -b.pos[1], -b.pos[2]];
+        let ti = quat_rotate(qi, t);
+        quat_pos_to_mat4(qi, ti)
+    }
+}
+
+/// Column-major 4x4 from a quaternion and translation (glTF layout).
+pub fn quat_pos_to_mat4(q: [f32; 4], t: [f32; 3]) -> [[f32; 4]; 4] {
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    let (x2, y2, z2) = (x + x, y + y, z + z);
+    let (xx, xy, xz) = (x * x2, x * y2, x * z2);
+    let (yy, yz, zz) = (y * y2, y * z2, z * z2);
+    let (wx, wy, wz) = (w * x2, w * y2, w * z2);
+    [
+        [1.0 - (yy + zz), xy + wz, xz - wy, 0.0],
+        [xy - wz, 1.0 - (xx + zz), yz + wx, 0.0],
+        [xz + wy, yz - wx, 1.0 - (xx + yy), 0.0],
+        [t[0], t[1], t[2], 1.0],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_rotation_leaves_vector_alone() {
+        let v = [1.0, 2.0, 3.0];
+        let r = quat_rotate([0.0, 0.0, 0.0, 1.0], v);
+        for k in 0..3 {
+            assert!((r[k] - v[k]).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn quarter_turn_about_y_maps_x_to_minus_z() {
+        // (x,y,z,w) for +90deg about Y is (0, sin45, 0, cos45).
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let r = quat_rotate([0.0, s, 0.0, s], [1.0, 0.0, 0.0]);
+        assert!((r[0] - 0.0).abs() < 1e-5, "{r:?}");
+        assert!((r[2] + 1.0).abs() < 1e-5, "{r:?}");
+    }
+
+    #[test]
+    fn inverse_bind_inverts_the_bind_transform() {
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let pose = Pose {
+            bones: vec![BoneWorld { rot: [0.0, s, 0.0, s], pos: [1.0, 2.0, 3.0] }],
+        };
+        let m = pose.inverse_bind(0);
+        // Rotating the bind position by the inverse rotation then translating
+        // must land at the origin: ibm * (R|t) == identity.
+        let m_inv = quat_pos_to_mat4([0.0, s, 0.0, s], [1.0, 2.0, 3.0]);
+        for row in 0..4 {
+            for col in 0..4 {
+                let mut acc = 0.0;
+                for k in 0..4 {
+                    acc += m[k][row] * m_inv[col][k];
+                }
+                let expect = if row == col { 1.0 } else { 0.0 };
+                assert!((acc - expect).abs() < 1e-4, "component ({row},{col}) = {acc}");
+            }
+        }
+    }
+}
