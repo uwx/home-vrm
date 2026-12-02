@@ -288,19 +288,25 @@ impl Tpose {
         }
     }
 
+    /// A vertex's skin influences.
+    ///
+    /// The model stores four bone indices but only **three** weights; the fourth
+    /// index is padding (see `mdl`). Iterating to four paired that padding index
+    /// with the next vertex's first weight, giving most vertices a phantom
+    /// influence on whichever bone index 0 is. Iterate the weights, not the
+    /// indices.
     fn influences(&self, v: usize, ji: &Stream, wi: &Stream) -> Vec<(usize, f32)> {
-        let mut out = Vec::with_capacity(4);
         let wc = wi.components_per_vertex();
-        for k in 0..4 {
+        let mut out = Vec::with_capacity(wc);
+        for k in 0..wc {
             let ib = v * 4 + k;
             let wb = v * wc + k;
             if ib >= ji.data.len() || wb >= wi.data.len() {
                 break;
             }
-            let bone = ji.data[ib] as usize;
             let w = wi.data[wb];
             if w > 1e-6 {
-                out.push((bone, w));
+                out.push((ji.data[ib] as usize, w));
             }
         }
         out
@@ -496,6 +502,93 @@ pub fn repair_arm_weights(mdl: &mut Mdl, rig: &Rig) -> usize {
         }
     }
     touched
+}
+
+#[cfg(test)]
+mod rebake_tests {
+    use super::*;
+    use crate::mdl::{ComponentType, Element};
+
+    fn stream(name_hash: u32, component: ComponentType, size: u8, data: Vec<f32>) -> Stream {
+        Stream { name_hash, offset: 0, component, size, normalized: false, data }
+    }
+
+    /// An element of `n` vertices all at `pos`, each bound entirely to `bone`.
+    ///
+    /// The model carries four bone indices per vertex but only three weights, so
+    /// the indices are `[bone, 0, 0, 0]` and the weights `[1, 0, 0]`.
+    fn element(bone: usize, pos: [f32; 3], n: usize) -> Element {
+        let mut idx = Vec::new();
+        let mut w = Vec::new();
+        let mut p = Vec::new();
+        for _ in 0..n {
+            idx.extend_from_slice(&[bone as f32, 0.0, 0.0, 0.0]);
+            w.extend_from_slice(&[1.0, 0.0, 0.0]);
+            p.extend_from_slice(&pos);
+        }
+        Element {
+            name_hash: 0,
+            primitive_type: 4,
+            indices: Vec::new(),
+            num_vertices: n as u32,
+            vertex_stride: 44,
+            streams: vec![
+                stream(attr::POSITION, ComponentType::Float32, 3, p),
+                stream(attr::BLEND_INDICES, ComponentType::UnsignedByte, 4, idx),
+                stream(attr::BLEND_WEIGHTS, ComponentType::X11Y11Z10Normalized, 3, w),
+            ],
+            material_hash: 0,
+            flags: 0,
+            explicit_material: None,
+        }
+    }
+
+    /// A vertex bound 100% to the arm must follow the arm's rotation exactly.
+    ///
+    /// Regression: `influences` looped to four, so slot 3 paired the padding bone
+    /// index with the *next vertex's* first weight. A vertex followed by a fully
+    /// weighted one then received an extra 100% static influence and moved only
+    /// half the rotation, which tore the elbow (edges stretched 6.8x) and, with the
+    /// clavicle pivot, the chest.
+    #[test]
+    fn a_fully_weighted_arm_vertex_follows_the_arm_exactly() {
+        let rig = &crate::rig::FEMALE;
+        let sk = crate::skn::parse_with_rig(crate::builtin::BODY_FEMALE, rig).unwrap();
+        let t = to_t_pose_with(&sk, rig, Pivot::UpperArm).unwrap();
+        let arm = rig.index_of("LeftArm").unwrap();
+
+        let p = [0.341, 1.264, -0.039];
+        // Three vertices in a row: each is followed by another full weight.
+        let mut e = element(arm, p, 3);
+        t.rebake_element(&mut e);
+
+        let want = crate::pose::mat4_transform_point(&t.left_delta, p);
+        let got = &e.stream(attr::POSITION).unwrap().data;
+        for v in 0..3 {
+            for d in 0..3 {
+                assert!(
+                    (got[v * 3 + d] - want[d]).abs() < 1e-5,
+                    "vertex {v} axis {d}: got {} want {}",
+                    got[v * 3 + d],
+                    want[d]
+                );
+            }
+        }
+    }
+
+    /// The padding index must never contribute, whatever weight sits next to it.
+    #[test]
+    fn the_fourth_index_slot_has_no_influence() {
+        let rig = &crate::rig::FEMALE;
+        let sk = crate::skn::parse_with_rig(crate::builtin::BODY_FEMALE, rig).unwrap();
+        let t = to_t_pose_with(&sk, rig, Pivot::UpperArm).unwrap();
+        let arm = rig.index_of("LeftArm").unwrap();
+        let e = element(arm, [0.3, 1.2, 0.0], 2);
+        let ji = e.stream(attr::BLEND_INDICES).unwrap();
+        let wi = e.stream(attr::BLEND_WEIGHTS).unwrap();
+        let inf = t.influences(0, ji, wi);
+        assert_eq!(inf, vec![(arm, 1.0)], "only the explicit weights count");
+    }
 }
 
 #[cfg(test)]
