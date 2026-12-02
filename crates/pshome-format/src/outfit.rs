@@ -44,7 +44,8 @@ pub fn merge(models: &[Mdl], rig: &Rig) -> Result<Mdl, String> {
         if m.skeleton_id != rig.avatar_id {
             return Err(format!(
                 "model {i} binds to skeleton 0x{:08X} ({} joints), expected 0x{:08X} ({}); \
-                 head accessories use the head aux skeleton and cannot be merged into the body mesh",
+                 head accessories use a separate head rig and need their own skin, which is not \
+                 implemented yet -- combine body items only for now",
                 m.skeleton_id,
                 m.joint_count,
                 rig.avatar_id,
@@ -172,7 +173,8 @@ mod tests {
         let hat = model(0x8B2A7276, 92, vec![element(0xCC, 1)], vec![material(0xCC)]);
         let err = merge(&[body, hat], rig).unwrap_err();
         assert!(err.contains("0x8B2A7276"), "{err}");
-        assert!(err.contains("head aux skeleton") || err.contains("cannot be merged"), "{err}");
+        assert!(err.contains("separate head rig"), "{err}");
+        assert!(err.contains("not implemented"), "{err}");
     }
 
     #[test]

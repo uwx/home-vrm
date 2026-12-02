@@ -178,26 +178,48 @@ against a material list spanning several files, so two items sharing an instance
 hash could bind each other's textures. Merged elements therefore carry
 `explicit_material`.
 
-### What cannot be merged
+### Head accessories: a rig difference, not an impossibility
 
 Hats, headphones and headdresses bind to a **different skeleton**:
 
-| slot | skeleton | joints |
+| slot | skeleton id | joints |
 |---|---|---|
-| torso, legs, feet, hands, torsolegs, fullbodysuit | avatar | 81 |
-| hat, headphones, headdress | head aux | 92 (female) / 93 (male) |
+| torso, legs, feet, hands, torsolegs, fullbodysuit | `0x2DA3BC3F` / `0x51EC8E29` | 81 |
+| hat, headphones, headdress | `0x8B2A7276` / `0xDE082E6B` | 92 / 93 |
 
-Their joint indices mean something else, so merging them into the body skin would
-deform the wrong bones. `outfit::merge` refuses rather than producing a silently
-broken avatar:
+That split is by design in PS Home: the avatar ODC declares
+`<auxiliary_skeletons>` with a `head` entry, and each head item says
+`<skeleton>head</skeleton>`. The engine composes a main rig plus a head aux rig,
+so wearing a hat with a body is obviously supported in-game.
+
+`outfit::merge` currently refuses because it assumes one shared joint space:
 
 ```
-error: model 1 binds to skeleton 0x8B2A7276 (92 joints), expected 0x2DA3BC3F (81);
-head accessories use the head aux skeleton and cannot be merged into the body mesh
+error: model 1 binds to skeleton 0x8B2A7276 (92 joints), expected 0x2DA3BC3F (81)
 ```
 
-Head accessories need either joint remapping into the 81-bone rig or a second
-skin parented at `Head`. That is the next piece of work.
+**This is a limitation of the current implementation, not a property of the
+format.** The head rig ships in the corpus — `ENVIRONMENTS/LOCKWOOD_STORE/
+CHARACTER_ANIMS/FEMALE_HEAD_BASE.SKN`, 92 bones, id `0x8B2A7276`, exactly the id
+hats reference — so the data needed to fix it exists.
+
+Two candidate approaches, and what the investigation showed:
+
+1. **Remap head joints onto the body rig.** Blocked in practice: the head SKN's
+   local transforms do not match the body bind pose (it is an animation base
+   pose), and its name-hash table shares only 9 hashes with the body rig's 80 —
+   so the head skeleton is largely separately named, not merely reordered. A
+   remap would need the head rig's own name table or an explicit Maya template.
+2. **Emit a second skin.** glTF 2.0 allows any number of skins, each with its own
+   joint list; VRM 1.0 constrains the *humanoid* bone nodes but does not limit
+   skin count. Head items could join as additional skinned primitives under a
+   head-rig skin whose root node is parented at the body's `Head`. No remapping
+   and no loss of fidelity. [INFERENCE] on the VRM-specific part — the spec is
+   silent rather than permissive; worth validating in UniVRM before relying on
+   it.
+
+Option 2 is the planned fix. Until then, head items are rejected loudly rather
+than silently deformed.
 
 Verified end to end: bodysuit + gold slippers + gold ring → 9 elements, 9
 materials, 8,096 verts, 10,374 tris, 18 textures, **2.07 MB VRM**, rendering as a
