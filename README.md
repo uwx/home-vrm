@@ -225,6 +225,46 @@ Verified end to end: bodysuit + gold slippers + gold ring → 9 elements, 9
 materials, 8,096 verts, 10,374 tris, 18 textures, **2.07 MB VRM**, rendering as a
 complete figure with the martini-tray prop still in the left hand.
 
+### Do the bones need remapping to a Unity humanoid?
+
+**No.** VRM carries its own skeleton mapping: `humanBones` names the node for
+each of the 55 humanoid slots, and UniVRM reconstructs a Unity `Humanoid` rig
+*from* that map. There is no Unity-specific naming or hierarchy to adopt — that
+is the entire purpose of the extension.
+
+What VRM *does* fix is the parent-child relationship. From `humanoid.md`:
+
+> The parent bone of the humanoid bone is fixed. If no non-essential parent bone
+> exists, look for the parent bone of the parent bone.
+>
+> It is permissible to have non-humanoid bone nodes between humanoid bones.
+
+So the requirement is on each bone's **nearest mapped humanoid ancestor**, which
+makes PS Home's extra joints (`Spine1`, `Neck`, twist helpers, `PelvisRoot`)
+harmless.
+
+#### The bug this caught
+
+The PS Home rig has `Spine` and `Hips` as **siblings**, both children of
+`Pelvis`:
+
+```
+PelvisRoot → Pelvis → { Hips → legs, Spine → Spine1 → ... → Spine3 → Neck1 → Head }
+```
+
+Binding `hips` to `Hips` therefore left `spine` with **no humanoid ancestor**,
+violating the fixed relationship — a file Unity would refuse to rig, with no
+error anywhere in the export. `hips` now binds to `Pelvis`, the true common
+ancestor of the spine and the legs.
+
+`vrm::validate_hierarchy` checks all 49 required ancestor relationships against
+the rig, `finish_export` fails loudly if any are violated, and a regression test
+asserts that the old `hips → Hips` mapping *would* be caught.
+
+Verified on the exported file's own node graph: `hips → Pelvis (node 1)`, and all
+of `spine`, `chest`, `upperChest`, `neck`, `head`, limbs and fingers resolve to
+their required ancestors. Zero violations.
+
 ## Verification
 
 Every layer is checked against an independent implementation or by round-tripping

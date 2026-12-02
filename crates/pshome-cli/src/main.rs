@@ -289,6 +289,17 @@ fn finish_export(
     name: Option<String>,
     do_tpose: bool,
 ) -> ExitCode {
+    // VRM fixes the humanoid parent-child relationships. Failing here beats
+    // shipping a file Unity silently refuses to rig.
+    let violations = vrm::validate_hierarchy(rig);
+    if !violations.is_empty() {
+        eprintln!("error: humanoid hierarchy violates VRMC_vrm:");
+        for v in violations {
+            eprintln!("  {v}");
+        }
+        return ExitCode::FAILURE;
+    }
+
     // A-pose -> T-pose, rebaking the mesh through its existing skin weights.
     let (final_sk, final_pose, angles) = if do_tpose {
         match tpose::to_t_pose(&sk, rig) {
@@ -752,7 +763,13 @@ fn main() -> ExitCode {
     );
     println!("size      {:.3} x {:.3} x {:.3} m", size[0], size[1], size[2]);
 
-    let hips = rig.index_of("Hips").unwrap();
+    // Use the humanoid `hips` bone (Pelvis), not `Hips`, so the printed number
+    // matches what the VRM actually declares.
+    let hips = vrm::HUMANOID_MAP
+        .iter()
+        .find(|(v, _)| *v == "hips")
+        .and_then(|(_, p)| rig.index_of(p))
+        .expect("hips bone");
     let lh = rig.index_of("LeftHand").unwrap();
     let rh = rig.index_of("RightHand").unwrap();
     println!("hips y    {:.3}", pose.bones[hips].pos[1]);

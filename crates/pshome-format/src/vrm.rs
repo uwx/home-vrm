@@ -22,7 +22,13 @@ use crate::rig::Rig;
 /// `ThumbNull` is unused.
 pub const HUMANOID_MAP: &[(&str, &str)] = &[
     // torso
-    ("hips", "Hips"),
+    //
+    // `hips` maps to `Pelvis`, not `Hips`. In the PS Home rig `Spine` and `Hips`
+    // are *siblings* — both children of `Pelvis` — so mapping hips to `Hips`
+    // leaves `spine` with no humanoid ancestor, which violates the spec's fixed
+    // parent-child relationship. `Pelvis` is the real common ancestor of the
+    // spine and the legs, and is where the hip rotation belongs.
+    ("hips", "Pelvis"),
     ("spine", "Spine"),
     ("chest", "Spine2"),
     ("upperChest", "Spine3"),
@@ -100,6 +106,106 @@ pub const REQUIRED: &[&str] = &[
     "rightLowerArm",
     "rightHand",
 ];
+
+/// Fixed parent-child relationships, from `humanoid.md`.
+///
+/// The spec states: *"The parent bone of the humanoid bone is fixed. If no
+/// non-essential parent bone exists, look for the parent bone of the parent
+/// bone."* and *"It is permissible to have non-humanoid bone nodes between
+/// humanoid bones."*
+///
+/// So the requirement is on the **nearest mapped humanoid ancestor**, which is
+/// why the PS Home rig's extra `Spine1`, `Neck`, `Pelvis`-above-hips and helper
+/// bones are fine as long as those relationships hold.
+pub const REQUIRED_ANCESTOR: &[(&str, &str)] = &[
+    ("spine", "hips"),
+    ("chest", "spine"),
+    ("upperChest", "chest"),
+    ("neck", "upperChest"),
+    ("head", "neck"),
+    ("leftShoulder", "upperChest"),
+    ("leftUpperArm", "leftShoulder"),
+    ("leftLowerArm", "leftUpperArm"),
+    ("leftHand", "leftLowerArm"),
+    ("rightShoulder", "upperChest"),
+    ("rightUpperArm", "rightShoulder"),
+    ("rightLowerArm", "rightUpperArm"),
+    ("rightHand", "rightLowerArm"),
+    ("leftUpperLeg", "hips"),
+    ("leftLowerLeg", "leftUpperLeg"),
+    ("leftFoot", "leftLowerLeg"),
+    ("leftToes", "leftFoot"),
+    ("rightUpperLeg", "hips"),
+    ("rightLowerLeg", "rightUpperLeg"),
+    ("rightFoot", "rightLowerLeg"),
+    ("rightToes", "rightFoot"),
+    ("leftThumbMetacarpal", "leftHand"),
+    ("leftThumbProximal", "leftThumbMetacarpal"),
+    ("leftThumbDistal", "leftThumbProximal"),
+    ("leftIndexProximal", "leftHand"),
+    ("leftIndexIntermediate", "leftIndexProximal"),
+    ("leftIndexDistal", "leftIndexIntermediate"),
+    ("leftMiddleProximal", "leftHand"),
+    ("leftMiddleIntermediate", "leftMiddleProximal"),
+    ("leftMiddleDistal", "leftMiddleIntermediate"),
+    ("leftRingProximal", "leftHand"),
+    ("leftRingIntermediate", "leftRingProximal"),
+    ("leftRingDistal", "leftRingIntermediate"),
+    ("leftLittleProximal", "leftHand"),
+    ("leftLittleIntermediate", "leftLittleProximal"),
+    ("leftLittleDistal", "leftLittleIntermediate"),
+    ("rightThumbMetacarpal", "rightHand"),
+    ("rightThumbProximal", "rightThumbMetacarpal"),
+    ("rightThumbDistal", "rightThumbProximal"),
+    ("rightIndexProximal", "rightHand"),
+    ("rightIndexIntermediate", "rightIndexProximal"),
+    ("rightIndexDistal", "rightIndexIntermediate"),
+    ("rightMiddleProximal", "rightHand"),
+    ("rightMiddleIntermediate", "rightMiddleProximal"),
+    ("rightMiddleDistal", "rightMiddleIntermediate"),
+    ("rightRingProximal", "rightHand"),
+    ("rightRingIntermediate", "rightRingProximal"),
+    ("rightRingDistal", "rightRingIntermediate"),
+    ("rightLittleProximal", "rightHand"),
+    ("rightLittleIntermediate", "rightLittleProximal"),
+    ("rightLittleDistal", "rightLittleIntermediate"),
+];
+
+/// Check the humanoid parent-child relationships. Empty means compliant.
+pub fn validate_hierarchy(rig: &Rig) -> Vec<String> {
+    let map = human_bones(rig);
+    let find = |name: &str| map.iter().find(|(n, _)| *n == name).map(|(_, i)| *i);
+    let name_of = |idx: usize| map.iter().find(|(_, i)| *i == idx).map(|(n, _)| *n);
+
+    let mut errors = Vec::new();
+    for (child, expected) in REQUIRED_ANCESTOR {
+        // Skip pairs where either bone is absent from this rig.
+        let (Some(child_idx), Some(_)) = (find(child), find(expected)) else {
+            continue;
+        };
+        // Walk up to the nearest *mapped* humanoid bone, skipping non-humanoid
+        // nodes, which the spec explicitly permits.
+        let mut cur = child_idx;
+        let mut found = None;
+        while let Some(p) = rig.parent(cur) {
+            if let Some(n) = name_of(p) {
+                found = Some(n);
+                break;
+            }
+            cur = p;
+        }
+        match found {
+            None => errors.push(format!(
+                "{child}: no humanoid ancestor, spec requires {expected}"
+            )),
+            Some(f) if f != *expected => errors.push(format!(
+                "{child}: nearest humanoid ancestor is {f}, spec requires {expected}"
+            )),
+            _ => {}
+        }
+    }
+    errors
+}
 
 /// Metadata block. Only `name`, `authors` and `licenseUrl` are required, but the
 /// defaults here are deliberately restrictive: the geometry and textures are
@@ -245,9 +351,71 @@ mod tests {
         let j = extension_json(&FEMALE, &Meta::default());
         assert!(j.starts_with(r#"{"specVersion":"1.0","meta":{"#));
         assert!(j.contains(r#""licenseUrl":"https://vrm.dev/licenses/1.0/""#));
-        assert!(j.contains(r#""humanoid":{"humanBones":{"hips":{"node":2}"#));
+        // hips binds to Pelvis (index 1), not Hips (2).
+        assert!(
+            j.contains(r#""humanoid":{"humanBones":{"hips":{"node":1}"#),
+            "{j}"
+        );
         assert!(j.contains(r#""leftLittleDistal":{"node":47}"#));
         assert!(j.ends_with("}}"));
+    }
+
+    #[test]
+    fn both_rigs_satisfy_the_humanoid_hierarchy() {
+        for rig in [&FEMALE, &MALE] {
+            let errs = validate_hierarchy(rig);
+            assert!(errs.is_empty(), "{:?}: {errs:?}", rig.gender);
+        }
+    }
+
+    #[test]
+    fn hips_is_the_common_ancestor_of_spine_and_legs() {
+        // The whole reason hips maps to Pelvis: Spine and Hips are siblings in
+        // the PS Home rig, so binding hips to Hips orphans the spine.
+        let rig = &FEMALE;
+        let hips = HUMANOID_MAP.iter().find(|(v, _)| *v == "hips").unwrap().1;
+        assert_eq!(hips, "Pelvis");
+        let spine = rig.index_of("Spine").unwrap();
+        let upleg = rig.index_of("LeftUpLeg").unwrap();
+        // Both chains must pass through Pelvis.
+        let passes_through = |mut i: usize, target: usize| loop {
+            if i == target {
+                return true;
+            }
+            match rig.parent(i) {
+                Some(p) => i = p,
+                None => return false,
+            }
+        };
+        let pelvis = rig.index_of(hips).unwrap();
+        assert!(passes_through(spine, pelvis));
+        assert!(passes_through(upleg, pelvis));
+    }
+
+    #[test]
+    fn validator_would_catch_the_sibling_spine() {
+        // Regression guard: with the old hips->Hips mapping the validator must
+        // report the orphaned spine. Build that map by hand.
+        let rig = &FEMALE;
+        let old: Vec<(&str, usize)> = HUMANOID_MAP
+            .iter()
+            .map(|(v, p)| {
+                let p = if *v == "hips" { "Hips" } else { *p };
+                (*v, rig.index_of(p).unwrap())
+            })
+            .collect();
+        let name_of = |idx: usize| old.iter().find(|(_, i)| *i == idx).map(|(n, _)| *n);
+        let spine = old.iter().find(|(n, _)| *n == "spine").unwrap().1;
+        let mut cur = spine;
+        let mut found = None;
+        while let Some(p) = rig.parent(cur) {
+            if let Some(n) = name_of(p) {
+                found = Some(n);
+                break;
+            }
+            cur = p;
+        }
+        assert_eq!(found, None, "old mapping should orphan the spine");
     }
 
     #[test]

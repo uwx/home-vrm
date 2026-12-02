@@ -183,10 +183,12 @@ impl Rig {
 ///
 /// * `Spine1` — the rig has four spine joints (`Spine`..`Spine3`); VRM has
 ///   `hips`/`spine`/`chest`/`upperChest`, so one is spare.
+/// * `Hips` — legs hang off it, but `hips` binds to `Pelvis` because `Spine` is
+///   a sibling of `Hips`, not a child.
 /// * `Neck` — VRM's `neck` is bound to `Neck1`, the immediate parent of `Head`.
-/// * `Pelvis`, `PelvisRoot`, `HeadNull` — structural.
+/// * `PelvisRoot`, `HeadNull` — structural.
 /// * `*TwistHelper*`, `*Null` — deformation helpers.
-pub const UNUSED_BY_VRM: &[&str] = &["Spine1", "Neck", "Pelvis", "PelvisRoot", "HeadNull"];
+pub const UNUSED_BY_VRM: &[&str] = &["Spine1", "Hips", "Neck", "PelvisRoot", "HeadNull"];
 
 #[cfg(test)]
 mod tests {
