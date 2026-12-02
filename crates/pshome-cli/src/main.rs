@@ -463,24 +463,60 @@ fn find_files(root: &Path, pred: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     out
 }
 
+/// Find a `.SKN` under any of `roots` whose header id equals `want`.
+fn find_skeleton(roots: &[PathBuf], want: u32) -> Option<(Vec<u8>, PathBuf)> {
+    let is_skn = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("skn"))
+            .unwrap_or(false)
+    };
+    for r in roots {
+        for p in find_files(r, &is_skn) {
+            let Ok(b) = std::fs::read(&p) else { continue };
+            if skn::header_id(&b).ok() == Some(want) {
+                return Some((b, p));
+            }
+        }
+    }
+    None
+}
+
 /// Resolve `name` (with or without a variant code) against the depot, unpack it,
 /// and return the unpacked directory plus the archive name that was used.
-fn fetch_item(base: &str, name: &str, dir: &Path) -> Result<(String, Vec<depot::Entry>), String> {
-    let candidates: Vec<String> = if name.contains('_') {
-        vec![name.to_string()]
+///
+/// `explicit` is a manifest-supplied path and wins over guessing, because the
+/// depot's variant codes are not derivable (`T034` exists where `T031` does not).
+fn fetch_item(
+    base: &str,
+    name: &str,
+    dir: &Path,
+    explicit: Option<&str>,
+) -> Result<(String, usize, Vec<depot::Entry>), String> {
+    let candidates: Vec<String> = if let Some(rel) = explicit {
+        vec![rel.to_string()]
+    } else if name.contains('_') {
+        vec![format!(
+            "OBJECTS-MAPPED/ARCHIVE/{}/{name}.zip",
+            name.chars().next().unwrap_or('0')
+        )]
     } else {
-        ["T031", "T032", "T033", "T000"]
+        ["T031", "T032", "T033", "T034", "T000"]
             .iter()
             .map(|c| format!("{name}_{c}"))
             .collect()
     };
     let mut last_err = String::new();
     for cand in &candidates {
-        let rel = format!(
-            "OBJECTS-MAPPED/ARCHIVE/{}/{}.zip",
-            cand.chars().next().unwrap_or('0'),
-            cand
-        );
+        let rel = if cand.contains('/') {
+            cand.clone()
+        } else {
+            format!(
+                "OBJECTS-MAPPED/ARCHIVE/{}/{}.zip",
+                cand.chars().next().unwrap_or('0'),
+                cand
+            )
+        };
         let bytes = match depot::fetch(base, &rel) {
             Ok(b) => b,
             Err(e) => {
@@ -490,13 +526,8 @@ fn fetch_item(base: &str, name: &str, dir: &Path) -> Result<(String, Vec<depot::
         };
         std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
         let entries = depot::extract_all(&bytes, dir)?;
-        println!(
-            "  {}  {} bytes, {} files",
-            cand,
-            bytes.len(),
-            entries.len()
-        );
-        return Ok((cand.clone(), entries));
+        let label = cand.rsplit('/').next().unwrap_or(cand).to_string();
+        return Ok((label, bytes.len(), entries));
     }
     Err(last_err)
 }
@@ -512,6 +543,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     let mut name: Option<String> = None;
     let mut base = depot::DEFAULT_BASE.to_string();
     let mut head_skn_path: Option<PathBuf> = None;
+    let mut manifest_path: Option<PathBuf> = None;
     let mut do_tpose = true;
     let mut pivot = tpose::Pivot::UpperArm;
 
@@ -520,6 +552,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         match a.as_str() {
             "--skn" => skn_path = it.next().map(PathBuf::from),
             "--head-skn" => head_skn_path = it.next().map(PathBuf::from),
+            "--manifest" => manifest_path = it.next().map(PathBuf::from),
             "--base" => {
                 if let Some(b) = it.next() {
                     base = b.clone();
@@ -545,10 +578,11 @@ fn build_from_depot(args: &[String]) -> ExitCode {
             s => names.extend(s.split(',').filter(|x| !x.is_empty()).map(str::to_string)),
         }
     }
-    let (Some(skn_path), Some(out)) = (skn_path, out) else {
+    let Some(out) = out else {
         eprintln!(
-            "usage: pshome-cli build <uuid>[,<uuid>...] --skn <body.skn> -o <out.vrm> \
-             [--head-skn <head.skn>] [--corpus DIR] [--base URL] [--name S] [--no-tpose]"
+            "usage: pshome-cli build <uuid>[,<uuid>...] -o <out.vrm> \
+             [--manifest manifest.json] [--skn <body.skn>] [--head-skn <head.skn>] \
+             [--corpus DIR] [--base URL] [--name S] [--no-tpose]"
         );
         return ExitCode::from(2);
     };
@@ -557,26 +591,24 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let skn_bytes = match std::fs::read(&skn_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("cannot read {}: {e}", skn_path.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    let rig: &'static Rig = match skn::header_id(&skn_bytes).ok().and_then(Rig::for_avatar_id) {
-        Some(r) => r,
-        None => {
-            eprintln!("error: {} is not a standard avatar skeleton", skn_path.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    let sk = match skn::parse_with_rig(&skn_bytes, rig) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
+    let index = match &manifest_path {
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(t) => match depot::zip_index_from_manifest(&t) {
+                Ok(i) => {
+                    println!("manifest  {} items with archives", i.len());
+                    Some(i)
+                }
+                Err(e) => {
+                    eprintln!("error: {}: {e}", p.display());
+                    return ExitCode::FAILURE;
+                }
+            },
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
     };
 
     let work = PathBuf::from("out/depot/build");
@@ -585,13 +617,15 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     for n in &names {
         let dir = work.join(n);
         println!("item      {n}");
-        let (picked, _) = match fetch_item(&base, n, &dir) {
+        let explicit = index.as_ref().and_then(|i| i.get(n)).map(String::as_str);
+        let (picked, nbytes, entries) = match fetch_item(&base, n, &dir, explicit) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
         };
+        println!("  {picked}  {nbytes} bytes, {} files", entries.len());
         let obj = match depot::find_object_dir(&dir) {
             Some(d) => d,
             None => {
@@ -637,11 +671,81 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         roots.push(c.clone());
     }
 
+    // Item archives sometimes ship the skeleton themselves (bodysuit bundles
+    // carry one .SKN per variant), so --skn is a fallback, not a requirement.
+    let body_id = models
+        .iter()
+        .map(|m| m.skeleton_id)
+        .find(|id| pshome_format::rig::BODY_IDS.contains(id));
+    let (skn_bytes, skn_label) = match &skn_path {
+        Some(p) => match std::fs::read(p) {
+            Ok(b) => (b, p.display().to_string()),
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => {
+            let Some(want) = body_id else {
+                eprintln!("error: no body model among the given items");
+                return ExitCode::FAILURE;
+            };
+            match find_skeleton(&roots, want) {
+                Some((b, p)) => {
+                    println!("skeleton  {} (shipped with the item)", p.display());
+                    (b, p.display().to_string())
+                }
+                None => {
+                    eprintln!(
+                        "error: no skeleton 0x{want:04X} in the given items; pass --skn"
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    };
+    let rig: &'static Rig = match skn::header_id(&skn_bytes).ok().and_then(Rig::for_avatar_id) {
+        Some(r) => r,
+        None => {
+            eprintln!("error: {skn_label} is not a standard avatar skeleton");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sk = match skn::parse_with_rig(&skn_bytes, rig) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let head_id = models
+        .iter()
+        .map(|m| m.skeleton_id)
+        .find(|id| pshome_format::rig::HEAD_IDS.contains(id));
+    let head_skn = match &head_skn_path {
+        Some(p) => match std::fs::read(p) {
+            Ok(b) => Some((b, p.display().to_string())),
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => head_id
+            .and_then(|id| find_skeleton(&roots, id))
+            .map(|(b, p)| (b, p.display().to_string())),
+    };
+    if let Some((_, label)) = &head_skn {
+        if head_id.is_some() && head_skn_path.is_none() {
+            println!("head skel {label} (shipped with the item)");
+        }
+    }
+
     assemble_and_export(
         models,
         sk,
         rig,
-        head_skn_path,
+        head_skn,
         out,
         roots,
         corpus,
@@ -789,51 +893,20 @@ fn depot_inspect(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    // A bare UUID needs a variant code; try the common ones in order of frequency.
-    let candidates: Vec<String> = if name.contains('_') {
-        vec![name.clone()]
-    } else {
-        ["T031", "T032", "T033", "T000"]
-            .iter()
-            .map(|c| format!("{name}_{c}"))
-            .collect()
-    };
-
-    let mut got: Option<(String, Vec<u8>)> = None;
-    let mut last_err = String::new();
-    for cand in &candidates {
-        let rel = format!(
-            "OBJECTS-MAPPED/ARCHIVE/{}/{}.zip",
-            cand.chars().next().unwrap_or('0'),
-            cand
-        );
-        match depot::fetch(&base, &rel) {
-            Ok(bytes) => {
-                got = Some((cand.clone(), bytes));
-                break;
-            }
-            Err(e) => last_err = e,
-        }
-    }
-    let Some((picked, bytes)) = got else {
-        eprintln!("error: {last_err}");
-        return ExitCode::FAILURE;
-    };
-
-    let dir = out.unwrap_or_else(|| PathBuf::from("out/depot").join(&picked));
+    let dir = out.unwrap_or_else(|| PathBuf::from("out/depot").join(&name));
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("cannot create {}: {e}", dir.display());
         return ExitCode::FAILURE;
     }
-    let entries = match depot::extract_all(&bytes, &dir) {
-        Ok(e) => e,
+    let (picked, nbytes, entries) = match fetch_item(&base, &name, &dir, None) {
+        Ok(v) => v,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
 
-    println!("fetched   {picked}.zip ({} bytes)", bytes.len());
+    println!("fetched   {picked} ({nbytes} bytes)");
     println!("unpacked  {} files into {}", entries.len(), dir.display());
     let mut by_ext: std::collections::BTreeMap<String, usize> = Default::default();
     for e in &entries {
@@ -1086,11 +1159,18 @@ fn export_outfit(args: &[String]) -> ExitCode {
         .into_iter()
         .chain(mdl_paths[0].parent().and_then(detect_corpus_root))
         .collect();
+    let head_skn = head_skn_path.and_then(|p| match std::fs::read(&p) {
+        Ok(b) => Some((b, p.display().to_string())),
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", p.display());
+            None
+        }
+    });
     assemble_and_export(
         models,
         sk,
         rig,
-        head_skn_path,
+        head_skn,
         out,
         roots,
         corpus,
@@ -1107,7 +1187,7 @@ fn assemble_and_export(
     models: Vec<mdl::Mdl>,
     sk: skn::Skeleton,
     rig: &'static Rig,
-    head_skn_path: Option<PathBuf>,
+    head_skn: Option<(Vec<u8>, String)>,
     out: PathBuf,
     roots: Vec<PathBuf>,
     corpus: Option<PathBuf>,
@@ -1121,25 +1201,19 @@ fn assemble_and_export(
         models.into_iter().partition(|m| pshome_format::rig::HEAD_IDS.contains(&m.skeleton_id));
     let mut parts = body_models;
     if !head_models.is_empty() {
-        let Some(hp) = head_skn_path else {
+        let Some((hbytes, hlabel)) = head_skn else {
             eprintln!(
-                "error: {} head item(s) given but no --head-skn; pass the head skeleton \
-                 (e.g. ENVIRONMENTS/LOCKWOOD_STORE/CHARACTER_ANIMS/FEMALE_HEAD_BASE.SKN)",
+                "error: {} head item(s) given but no head skeleton; pass --head-skn \
+                 (e.g. ENVIRONMENTS/LOCKWOOD_STORE/CHARACTER_ANIMS/FEMALE_HEAD_BASE.SKN) \
+                 or include an item archive that ships one",
                 head_models.len()
             );
             return ExitCode::from(2);
         };
-        let hbytes = match std::fs::read(&hp) {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("cannot read {}: {e}", hp.display());
-                return ExitCode::FAILURE;
-            }
-        };
         let hrig: &'static Rig = match skn::header_id(&hbytes).ok().and_then(Rig::for_avatar_id) {
             Some(r) if r.is_head_rig() => r,
             _ => {
-                eprintln!("error: {} is not a head aux skeleton", hp.display());
+                eprintln!("error: {hlabel} is not a head aux skeleton");
                 return ExitCode::FAILURE;
             }
         };
@@ -1157,7 +1231,7 @@ fn assemble_and_export(
                     "attached  {} head item(s) via {} ({})",
                     head_models.len(),
                     hrig.len(),
-                    hp.display()
+                    hlabel
                 );
                 parts.push(attached);
             }

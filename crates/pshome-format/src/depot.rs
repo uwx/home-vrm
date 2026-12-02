@@ -97,6 +97,32 @@ pub fn extract_all(bytes: &[u8], dest: &Path) -> Result<Vec<Entry>, String> {
     Ok(written)
 }
 
+/// Read `uuid -> first archive path` out of a manifest produced by
+/// `pshome-cli manifest --zip-log`. Saves guessing variant codes: the manifest
+/// already knows which code exists for an item.
+pub fn zip_index_from_manifest(json: &str) -> Result<std::collections::HashMap<String, String>, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let items = v
+        .get("items")
+        .and_then(|i| i.as_array())
+        .ok_or("manifest has no items array")?;
+    let mut out = std::collections::HashMap::new();
+    for item in items {
+        let Some(uuid) = item.get("uuid").and_then(|u| u.as_str()) else {
+            continue;
+        };
+        if let Some(path) = item
+            .get("zips")
+            .and_then(|z| z.as_array())
+            .and_then(|a| a.first())
+            .and_then(|z| z.as_str())
+        {
+            out.insert(uuid.to_string(), path.to_string());
+        }
+    }
+    Ok(out)
+}
+
 /// Locate the object definition inside an extracted item.
 ///
 /// Archives nest everything under `OBJECTS/<uuid>/`, but the exact prefix has
@@ -177,6 +203,21 @@ mod tests {
     fn rejects_non_zip_bytes() {
         let err = extract_all(b"not a zip at all", Path::new(".")).unwrap_err();
         assert!(err.contains("not a zip"), "{err}");
+    }
+
+    #[test]
+    fn manifest_index_maps_uuid_to_first_zip() {
+        let json = r#"{"items":[
+            {"uuid":"a","zips":["OBJECTS-MAPPED/ARCHIVE/a/a_T031.zip","x/a_T032.zip"]},
+            {"uuid":"b","zips":[]},
+            {"uuid":"c"}
+        ]}"#;
+        let idx = zip_index_from_manifest(json).unwrap();
+        assert_eq!(idx.len(), 1);
+        assert_eq!(
+            idx.get("a").map(String::as_str),
+            Some("OBJECTS-MAPPED/ARCHIVE/a/a_T031.zip")
+        );
     }
 
     #[test]

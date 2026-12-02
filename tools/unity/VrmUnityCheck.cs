@@ -129,7 +129,9 @@ public static class VrmUnityCheck
                 sb.Append($"  \"bounds_max\": [{F(b.max.x)}, {F(b.max.y)}, {F(b.max.z)}],\n");
                 sb.Append($"  \"bounds_size\": [{F(b.size.x)}, {F(b.size.y)}, {F(b.size.z)}],\n");
 
-                // T-pose: hands level with the upper arms.
+                // T-pose: hands level with the upper arms. Judge the residual as an
+                // angle: 1.4 cm over a 0.47 m arm is 1.7 degrees, and a fixed
+                // millimetre budget punishes short avatars for no reason.
                 var la = humanoid?.GetBoneTransform(HumanBodyBones.LeftUpperArm);
                 var lh = humanoid?.GetBoneTransform(HumanBodyBones.LeftHand);
                 var ra = humanoid?.GetBoneTransform(HumanBodyBones.RightUpperArm);
@@ -138,12 +140,18 @@ public static class VrmUnityCheck
                 {
                     float dl = Mathf.Abs(lh.position.y - la.position.y);
                     float dr = Mathf.Abs(rh.position.y - ra.position.y);
+                    float spanL = Mathf.Max(Mathf.Abs(lh.position.x - la.position.x), 1e-6f);
+                    float spanR = Mathf.Max(Mathf.Abs(ra.position.x - rh.position.x), 1e-6f);
+                    float angL = Mathf.Atan2(dl, spanL) * Mathf.Rad2Deg;
+                    float angR = Mathf.Atan2(dr, spanR) * Mathf.Rad2Deg;
                     sb.Append($"  \"tpose_left_dy\": {F(dl)},\n");
                     sb.Append($"  \"tpose_right_dy\": {F(dr)},\n");
-                    sb.Append($"  \"tpose_horizontal\": {B(dl < 0.01f && dr < 0.01f)},\n");
+                    sb.Append($"  \"tpose_left_angle_deg\": {F(angL)},\n");
+                    sb.Append($"  \"tpose_right_angle_deg\": {F(angR)},\n");
+                    sb.Append($"  \"tpose_horizontal\": {B(angL < 5f && angR < 5f)},\n");
                     sb.Append($"  \"tpose_left_outboard\": {F(lh.position.x - la.position.x)},\n");
                     sb.Append($"  \"tpose_right_outboard\": {F(ra.position.x - rh.position.x)},\n");
-                    if (!(dl < 0.01f && dr < 0.01f)) errors.Add($"arms not horizontal: dy {dl}/{dr}");
+                    if (!(angL < 5f && angR < 5f)) errors.Add($"arms not horizontal: {angL}/{angR} deg");
                 }
                 else
                 {

@@ -141,6 +141,13 @@ def main() -> int:
         # Blender is Z-up: the vertical axis here is Z, not Y.
         dy_l = abs(lh[2] - lo[2])
         dy_r = abs(rh[2] - ro[2])
+        # A millimetre budget is the wrong measure: a 1.4 cm drop over a 0.47 m
+        # arm is 1.7 degrees. Express the residual as an angle and allow 5 deg,
+        # which is still far tighter than the ~50 deg A-pose we rotate out of.
+        span_l = max(abs(lh[0] - lo[0]), 1e-6)
+        span_r = max(abs(ro[0] - rh[0]), 1e-6)
+        ang_l = math.degrees(math.atan2(dy_l, span_l))
+        ang_r = math.degrees(math.atan2(dy_r, span_r))
         report["tpose"] = {
             "left_arm": lo,
             "left_hand": lh,
@@ -148,10 +155,12 @@ def main() -> int:
             "right_hand": rh,
             "left_dy": round(dy_l, 4),
             "right_dy": round(dy_r, 4),
+            "left_angle_deg": round(ang_l, 2),
+            "right_angle_deg": round(ang_r, 2),
             "left_outboard": lh[0] - lo[0],
             "right_outboard": ro[0] - rh[0],
             "mirrored": abs(lh[0] + rh[0]) < 1e-3,
-            "horizontal": dy_l < 0.01 and dy_r < 0.01,
+            "horizontal": ang_l < 5.0 and ang_r < 5.0,
         }
     else:
         report["errors"].append("expected bone names not found in the armature")

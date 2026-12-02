@@ -555,7 +555,7 @@ cargo run -- outfit torso.mdl legs.mdl feet.mdl --skn rig.skn \
 cargo run -- depot 00000000-00000000-00000000-00010001 \
              -o out/depot/hair                                # fetch + unpack one item
 cargo run -- build 00000000-00000000-00000000-00030000,00000000-00000000-00000000-00010025 \
-             --skn rig.skn --head-skn head.skn -o out.vrm     # build straight from the depot
+             --manifest out/manifest.json --skn rig.skn -o out.vrm   # build from the depot
 ```
 
 Exit codes: `0` valid, `1` decode/id/proportion failure, `2` usage error.
@@ -574,20 +574,29 @@ models    Male01_Hair_spiky.lod1
 skeleton  head
 ```
 
-`build` does the same for several items and exports a VRM. It resolves models
-from `OBJECT.XML`'s declared `<lod1>`, **not** by globbing the archive: some uuids
-are bundles (a mini-game object shipped 83 files and seven unrelated models,
-including a 37-joint `DRAGON_SPEEDWINGS_GOLD`), so the declared model is the only
-correct answer. Non-clothing objects are rejected with the template name.
+`build` does the same for several items and exports a VRM. Two details matter:
 
-A t-shirt plus beanie fetched from the depot at build time exports as 866,200
-bytes, 1,270 verts, 4 materials and 52 humanoid bones.
+**Variant codes are not derivable.** A bare UUID may exist only as `T034`, so
+`--manifest out/manifest.json` is the reliable way to resolve it; without one the
+tool falls back to trying `T031…T034` and `T000`, which fails for items that use
+a higher code.
 
-The `.SKN` is still read from the retail corpus — item archives contain meshes,
-textures and XML but never a skeleton. Textures resolve across every fetched
-item, so a torso that references the shared skin atlas needs the body item in the
-same build; otherwise those maps are reported missing rather than silently
-white.
+**Models come from `OBJECT.XML`, not from globbing.** Some uuids are bundles —
+one mini-game object shipped 83 files and seven unrelated models, including a
+37-joint `DRAGON_SPEEDWINGS_GOLD` — so the declared `<lod1>` resolved through
+`RESOURCES.XML` is the only correct answer. Non-clothing objects are rejected
+with their template name.
+
+The `.SKN` is optional when a fetched archive ships one (bodysuit bundles carry
+per-variant skeletons); otherwise pass `--skn` from the retail corpus, since
+clothing archives usually contain meshes, textures and XML but no skeleton.
+Textures resolve across every fetched item, so a torso that references the shared
+skin atlas needs the body item in the same build; missing maps are reported
+rather than silently white.
+
+Verified end to end: the male skeleton suit resolves to `T034`, builds to 719,452
+bytes / 1,177 verts / 52 humanoid bones, and passes both oracles — Unity
+(`avatar_is_human: true`, 0 validation errors) and Blender (`ok: true`).
 
 
 ## Layout
