@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PS Home → VRM</title>
+<style>
+  :root{
+    --bg:#121316; --panel:#1a1c21; --line:#2a2d34; --fg:#e6e8ee; --muted:#9aa3b2;
+    --accent:#6ea8fe; --ok:#57d38c; --warn:#e0b050; --err:#e06c75;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+  #app{display:grid;grid-template-columns:340px 1fr;grid-template-rows:auto 1fr;height:100vh}
+  header{grid-column:1/3;display:flex;align-items:center;gap:14px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+  header h1{font-size:15px;margin:0;font-weight:600}
+  header .meta{color:var(--muted);font-size:12px}
+  header .spacer{flex:1}
+  button{background:#262a31;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer}
+  button:hover:not(:disabled){border-color:#3a3f49}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#08111f;font-weight:600}
+  #side{display:flex;flex-direction:column;border-right:1px solid var(--line);min-height:0;background:var(--panel)}
+  .filters{padding:10px 12px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chip{padding:3px 9px;border:1px solid var(--line);border-radius:999px;font-size:12px;cursor:pointer;color:var(--muted)}
+  .chip[aria-pressed="true"]{border-color:var(--accent);color:var(--fg);background:#1e2a3d}
+  input[type=search]{width:100%;background:#101216;border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:7px 9px;font:inherit}
+  #list{overflow:auto;flex:1;min-height:0}
+  .item{display:flex;gap:8px;align-items:center;padding:7px 12px;border-bottom:1px solid #20232a;cursor:pointer}
+  .item:hover{background:#1f232a}
+  .item[aria-selected="true"]{background:#1b2b42;box-shadow:inset 3px 0 var(--accent)}
+  .item[data-disabled="1"]{opacity:.4;cursor:not-allowed}
+  .item .tag{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .item .slots{font-size:11px;color:var(--muted);white-space:nowrap}
+  #main{display:grid;grid-template-rows:auto 1fr;min-height:0}
+  #selected{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-height:44px}
+  #selected .pill{background:#232830;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px;display:flex;gap:8px;align-items:center}
+  #selected .pill b{color:var(--accent);font-weight:600}
+  #selected .pill span{cursor:pointer;color:var(--muted)}
+  #stage{position:relative;min-height:0;background:radial-gradient(ellipse at 50% 20%,#1d2128,#0c0d10)}
+  #view{position:absolute;inset:0}
+  #status{position:absolute;left:14px;bottom:12px;font-size:12px;color:var(--muted);max-width:60ch}
+  #status.err{color:var(--err)}
+  #status.ok{color:var(--ok)}
+  #empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:var(--muted);font-size:13px;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>PS Home → VRM</h1>
+    <div class="meta" id="count">loading…</div>
+    <div class="spacer"></div>
+    <button id="clear" disabled>Clear</button>
+    <button id="build" class="primary" disabled>Build VRM</button>
+  </header>
+
+  <aside id="side">
+    <div class="filters">
+      <input id="search" type="search" placeholder="Search name or uuid…" autocomplete="off">
+      <div class="chips" id="slotchips"></div>
+    </div>
+    <div id="list"></div>
+  </aside>
+
+  <main id="main">
+    <div id="selected"><span class="meta" style="color:var(--muted);font-size:12px">Pick clothing on the left. Items that claim the same slot replace each other.</span></div>
+    <div id="stage">
+      <div id="view"></div>
+      <div id="empty">no avatar yet</div>
+      <div id="status"></div>
+    </div>
+  </main>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.164.1/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.164.1/examples/jsm/"
+}}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = (s) => document.querySelector(s);
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '' };
+
+// --- viewer ---------------------------------------------------------------
+const view = $('#view');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14161a);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.05, 100);
+camera.position.set(0, 1.25, 3.2);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.95, 0);
+controls.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x2a2f38, 1.6));
+const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(2, 4, 3); scene.add(key);
+const fill = new THREE.DirectionalLight(0x9fc0ff, 0.8); fill.position.set(-3, 2, -2); scene.add(fill);
+
+const grid = new THREE.GridHelper(4, 16, 0x2a2f38, 0x22262d);
+grid.position.y = 0.001;
+scene.add(grid);
+
+let model = null;
+function frame(obj) {
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  controls.target.copy(center);
+  const dist = Math.max(size.x, size.y, size.z) * 2.1;
+  camera.position.set(center.x, center.y + size.y * 0.08, center.z + dist);
+  camera.updateProjectionMatrix();
+  controls.update();
+}
+function resize() {
+  const r = view.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  renderer.setSize(r.width, r.height, false);
+  camera.aspect = r.width / r.height;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(view);
+resize();
+(function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+})();
+
+// --- data -----------------------------------------------------------------
+const SLOT_ORDER = ['Outfits','Tors','Legs','Feet','Hands','Hair','Hat','Glasses','HeadPhones','FacialHair','JewelLeftEar','JewelRightEar','JewelBothEars'];
+
+async function load() {
+  const res = await fetch('/manifest.json');
+  if (!res.ok) throw new Error('manifest ' + res.status);
+  const m = await res.json();
+  state.items = m.items.filter(i => i.category === 'clothing' && i.zips && i.zips.length);
+  for (const i of state.items) state.byUuid.set(i.uuid, i);
+  $('#count').textContent = `${state.items.length} wearable items · ${m.count} catalogue entries`;
+
+  const counts = new Map();
+  for (const i of state.items) for (const s of i.slots) counts.set(s, (counts.get(s) || 0) + 1);
+  const order = [...counts.keys()].sort((a, b) => {
+    const ia = SLOT_ORDER.indexOf(a), ib = SLOT_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+  const chips = $('#slotchips');
+  for (const s of order) {
+    const b = document.createElement('button');
+    b.className = 'chip'; b.textContent = `${s} ${counts.get(s)}`;
+    b.setAttribute('aria-pressed', 'false');
+    b.onclick = () => {
+      state.slot = state.slot === s ? null : s;
+      for (const c of chips.children) c.setAttribute('aria-pressed', String(c.textContent.startsWith(state.slot || '\u0000')));
+      render();
+    };
+    chips.appendChild(b);
+  }
+  render();
+}
+
+// --- selection & conflicts ------------------------------------------------
+function slotsOf(item) { return item.slots || []; }
+function conflict(a, b) { return slotsOf(a).some(s => slotsOf(b).includes(s)); }
+
+function toggle(item) {
+  const at = state.selected.findIndex(x => x.uuid === item.uuid);
+  if (at >= 0) state.selected.splice(at, 1);
+  else {
+    // Later picks win: drop anything sharing a slot, as the game's wardrobe does.
+    state.selected = state.selected.filter(x => !conflict(x, item));
+    state.selected.push(item);
+  }
+  renderSelected();
+  syncRows();
+}
+
+function syncRows() {
+  const sel = new Set(state.selected.map(x => x.uuid));
+  for (const row of $('#list').querySelectorAll('.item')) {
+    row.setAttribute('aria-selected', String(sel.has(row.dataset.uuid)));
+  }
+}
+
+function renderSelected() {
+  const box = $('#selected');
+  box.innerHTML = '';
+  if (!state.selected.length) {
+    const s = document.createElement('span');
+    s.style.cssText = 'color:var(--muted);font-size:12px';
+    s.textContent = 'Pick clothing on the left. Items that claim the same slot replace each other.';
+    box.appendChild(s);
+  }
+  for (const it of state.selected) {
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    const b = document.createElement('b'); b.textContent = slotsOf(it).join('+');
+    const t = document.createElement('span'); t.textContent = it.tags || it.uuid;
+    t.onclick = () => toggle(it);
+    t.title = 'remove';
+    pill.append(b, t);
+    box.appendChild(pill);
+  }
+  $('#build').disabled = state.selected.length === 0;
+  $('#clear').disabled = state.selected.length === 0;
+}
+
+// --- list -----------------------------------------------------------------
+function render() {
+  const q = state.query.toLowerCase();
+  const list = $('#list');
+  const frag = document.createDocumentFragment();
+  let shown = 0;
+  for (const i of state.items) {
+    if (state.slot && !slotsOf(i).includes(state.slot)) continue;
+    if (q && !(i.tags.toLowerCase().includes(q) || i.uuid.toLowerCase().includes(q))) continue;
+    if (++shown > 400) break;
+    const row = document.createElement('div');
+    row.className = 'item';
+    row.dataset.uuid = i.uuid;
+    row.setAttribute('aria-selected', String(state.selected.some(x => x.uuid === i.uuid)));
+    const t = document.createElement('div'); t.className = 'tag'; t.textContent = i.tags || i.uuid;
+    const s = document.createElement('div'); s.className = 'slots'; s.textContent = slotsOf(i).join(' ');
+    row.append(t, s);
+    row.onclick = () => toggle(i);
+    frag.appendChild(row);
+  }
+  list.innerHTML = '';
+  list.appendChild(frag);
+  if (!shown) {
+    const d = document.createElement('div');
+    d.style.cssText = 'padding:14px;color:var(--muted);font-size:12px';
+    d.textContent = 'nothing matches';
+    list.appendChild(d);
+  }
+}
+
+// --- build ----------------------------------------------------------------
+$('#search').addEventListener('input', (e) => { state.query = e.target.value; render(); });
+$('#clear').onclick = () => { state.selected = []; render(); renderSelected(); };
+$('#build').onclick = async () => {
+  const status = $('#status');
+  status.className = '';
+  status.textContent = 'fetching and building… (first build downloads a few MB)';
+  $('#build').disabled = true;
+  try {
+    const res = await fetch('/build', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: state.selected.map(i => i.uuid),
+        name: 'PS Home Avatar'
+      })
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || ('build ' + res.status));
+    const url = body.url + '?v=' + Date.now();
+    new GLTFLoader().load(url, (gltf) => {
+      const root = gltf.scene;
+      root.traverse(o => { if (o.isMesh) { o.frustumCulled = false; } });
+      if (model) scene.remove(model);
+      model = root;
+      scene.add(model);
+      frame(model);
+      $('#empty').style.display = 'none';
+      status.className = 'ok';
+      status.innerHTML = 'built · <a style="color:var(--accent)" href="' + url + '" download>download .vrm</a>';
+    }, undefined, (e) => {
+      status.className = 'err';
+      status.textContent = 'GLB load failed: ' + (e && e.message ? e.message : e);
+    });
+  } catch (e) {
+    status.className = 'err';
+    status.textContent = 'build failed: ' + e.message;
+  } finally {
+    $('#build').disabled = state.selected.length === 0;
+  }
+};
+
+load().catch(e => {
+  $('#count').textContent = 'failed to load manifest';
+  const s = $('#status'); s.className = 'err'; s.textContent = String(e);
+});
+renderSelected();
+</script>
+</body>
+</html>

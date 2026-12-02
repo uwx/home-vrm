@@ -532,6 +532,252 @@ fn fetch_item(
     Err(last_err)
 }
 
+/// Serve the outfit picker and a build endpoint on localhost.
+///
+/// A local server rather than WASM: the exporter is the same compiled code the
+/// CLI exercises, and a second implementation in the browser is exactly the
+/// shared-bug risk the exporter is meant to avoid.
+fn serve(args: &[String]) -> ExitCode {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let mut manifest: Option<PathBuf> = None;
+    let mut skn: Option<PathBuf> = None;
+    let mut head_skn: Option<PathBuf> = None;
+    let mut port: u16 = 8080;
+    let mut out_root = PathBuf::from("out");
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--manifest" => manifest = it.next().map(PathBuf::from),
+            "--skn" => skn = it.next().map(PathBuf::from),
+            "--head-skn" => head_skn = it.next().map(PathBuf::from),
+            "--port" => match it.next().and_then(|p| p.parse().ok()) {
+                Some(p) => port = p,
+                None => {
+                    eprintln!("--port expects a number");
+                    return ExitCode::from(2);
+                }
+            },
+            "--out" => out_root = it.next().map(PathBuf::from).unwrap_or(out_root),
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            _ => {}
+        }
+    }
+    let Some(manifest) = manifest else {
+        eprintln!("usage: pshome-cli serve --manifest manifest.json [--skn body.skn] [--port 8080]");
+        return ExitCode::from(2);
+    };
+    let manifest_bytes = match std::fs::read(&manifest) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", manifest.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("cannot bind 127.0.0.1:{port}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "serving   http://127.0.0.1:{port}/  ({} manifest bytes)",
+        manifest_bytes.len()
+    );
+
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let mut buf = Vec::with_capacity(8192);
+        let mut chunk = [0u8; 8192];
+        // Read headers.
+        let header_end = loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break None,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(p) = find_subslice(&buf, b"\r\n\r\n") {
+                        break Some(p + 4);
+                    }
+                    if buf.len() > 1 << 20 {
+                        break None;
+                    }
+                }
+                Err(_) => break None,
+            }
+        };
+        let Some(header_end) = header_end else { continue };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let mut lines = head.lines();
+        let Some(request_line) = lines.next() else { continue };
+        let mut parts = request_line.split_whitespace();
+        let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let path = path.split('?').next().unwrap_or(path);
+
+        let content_length: usize = lines
+            .filter_map(|l| l.strip_prefix("Content-Length:").or_else(|| l.strip_prefix("content-length:")))
+            .filter_map(|v| v.trim().parse().ok())
+            .next()
+            .unwrap_or(0);
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < content_length {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => body.extend_from_slice(&chunk[..n]),
+                Err(_) => break,
+            }
+        }
+
+        let (status, ctype, payload): (u16, &str, Vec<u8>) = match (method, path) {
+            ("GET", "/") => (200, "text/html; charset=utf-8", INDEX_HTML.as_bytes().to_vec()),
+            ("GET", "/manifest.json") => (200, "application/json", manifest_bytes.clone()),
+            ("POST", "/build") => match serde_json::from_slice::<serde_json::Value>(&body) {
+                Err(e) => (
+                    400,
+                    "application/json",
+                    json_error(&format!("bad json: {e}")),
+                ),
+                Ok(req) => match serve_build(
+                    &req,
+                    skn.as_ref(),
+                    head_skn.as_ref(),
+                    manifest.as_path(),
+                    &out_root,
+                ) {
+                    Ok(url) => (
+                        200,
+                        "application/json",
+                        format!("{{\"url\":\"{url}\"}}").into_bytes(),
+                    ),
+                    Err(e) => (500, "application/json", json_error(&e)),
+                },
+            },
+            ("GET", p) if p.starts_with("/out/") => match safe_out_path(&out_root, &p[5..]) {
+                Err(()) => (403, "text/plain", b"forbidden".to_vec()),
+                Ok(file) => match std::fs::read(&file) {
+                    Ok(bytes) => (200, "model/gltf-binary", bytes),
+                    Err(_) => (404, "text/plain", b"not found".to_vec()),
+                },
+            },
+            _ => (404, "text/plain", b"not found".to_vec()),
+        };
+
+        let head = format!(
+            "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            reason(status),
+            payload.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&payload);
+        let _ = stream.flush();
+    }
+    ExitCode::SUCCESS
+}
+
+fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        _ => "Internal Server Error",
+    }
+}
+
+fn json_error(msg: &str) -> Vec<u8> {
+    serde_json::json!({ "error": msg }).to_string().into_bytes()
+}
+
+fn safe_out_path(root: &Path, rel: &str) -> Result<PathBuf, ()> {
+    let decoded = rel.replace("%20", " ");
+    let mut out = root.to_path_buf();
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => return Err(()),
+            p if p.contains(':') || p.contains('\\') => return Err(()),
+            p => out.push(p),
+        }
+    }
+    Ok(out)
+}
+
+/// Run one build for the web UI by reusing the CLI's own argument path, so the
+/// browser cannot drift from the validated pipeline.
+fn serve_build(
+    req: &serde_json::Value,
+    skn: Option<&PathBuf>,
+    head_skn: Option<&PathBuf>,
+    manifest: &Path,
+    out_root: &Path,
+) -> Result<String, String> {
+    let items = req
+        .get("items")
+        .and_then(|v| v.as_array())
+        .ok_or("body needs an items array")?;
+    if items.is_empty() {
+        return Err("no items selected".into());
+    }
+    let names: Vec<String> = items
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    if names.is_empty() {
+        return Err("items must be uuid strings".into());
+    }
+    let name = req
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("PS Home Avatar");
+    let slug: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let slug = if slug.is_empty() { "avatar".to_string() } else { slug };
+    let dst = out_root.join("depot").join("serve").join(format!("{slug}.vrm"));
+    if let Some(p) = dst.parent() {
+        std::fs::create_dir_all(p).map_err(|e| format!("mkdir: {e}"))?;
+    }
+
+    let mut argv: Vec<String> = names.clone();
+    argv.push("--manifest".into());
+    argv.push(manifest.display().to_string());
+    argv.push("--name".into());
+    argv.push(name.to_string());
+    argv.push("-o".into());
+    argv.push(dst.display().to_string());
+    if let Some(s) = skn {
+        argv.push("--skn".into());
+        argv.push(s.display().to_string());
+    }
+    if let Some(s) = head_skn {
+        argv.push("--head-skn".into());
+        argv.push(s.display().to_string());
+    }
+    println!("build     {} item(s) -> {}", names.len(), dst.display());
+    let code = build_from_depot(&argv);
+    if format!("{code:?}") != format!("{:?}", ExitCode::SUCCESS) {
+        return Err("build failed; see the server log".into());
+    }
+    Ok(format!("/out/depot/serve/{slug}.vrm"))
+}
+
+const INDEX_HTML: &str = include_str!("web/index.html");
+
 /// Build a VRM from one or more depot items: fetch, unpack, resolve the models
 /// and export. The skeleton still comes from the retail corpus, because item
 /// archives ship meshes and textures but never a `.SKN`.
@@ -1424,6 +1670,9 @@ fn main() -> ExitCode {
         }
         if args[0] == "build" {
             return build_from_depot(&args[1..]);
+        }
+        if args[0] == "serve" {
+            return serve(&args[1..]);
         }
         eprintln!("unknown subcommand {:?}\n", args[0]);
         usage();

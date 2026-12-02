@@ -556,6 +556,8 @@ cargo run -- depot 00000000-00000000-00000000-00010001 \
              -o out/depot/hair                                # fetch + unpack one item
 cargo run -- build 00000000-00000000-00000000-00030000,00000000-00000000-00000000-00010025 \
              --manifest out/manifest.json --skn rig.skn -o out.vrm   # build from the depot
+cargo run -- serve --manifest out/manifest.json --skn rig.skn \
+             --head-skn head.skn --port 8080                   # outfit picker in a browser
 ```
 
 Exit codes: `0` valid, `1` decode/id/proportion failure, `2` usage error.
@@ -597,6 +599,32 @@ rather than silently white.
 Verified end to end: the male skeleton suit resolves to `T034`, builds to 719,452
 bytes / 1,177 verts / 52 humanoid bones, and passes both oracles — Unity
 (`avatar_is_human: true`, 0 validation errors) and Blender (`ok: true`).
+
+### Outfit picker
+
+`serve` hosts a single-page picker at `http://127.0.0.1:8080/`:
+
+| Route | Returns |
+|---|---|
+| `GET /` | the picker page (embedded in the binary) |
+| `GET /manifest.json` | the catalogue manifest as built by `manifest` |
+| `POST /build` | `{"items":[uuid,…],"name":"…"}` → `{"url":"/out/depot/serve/<slug>.vrm"}` |
+| `GET /out/<path>` | a built file, path-traversal refused |
+
+The build endpoint calls the same `build` code path the CLI uses. That is the
+reason for a local server instead of a WASM port: a second exporter implementation
+in the browser would be able to drift from the one the oracles validate, and a
+shared bug between preview and export is exactly what this project tests against.
+
+Items are listed per slot with catalogue counts, selecting one that claims a slot
+replaces whatever held that slot (a three-slot outfit evicts a torso), and the
+preview is `GLTFLoader` on the produced GLB — no VRM-specific viewer needed to see
+geometry, since a VRM is a skinned GLB. three.js is loaded from unpkg, so the page
+needs network access even though the asset pipeline does not.
+
+Verified in a real browser: 9,746 wearable items listed, male skeleton suit plus a
+cowboy hat builds and renders in T-pose with a working download, and selecting the
+female suit evicts the male one from the `Outfits` slot.
 
 
 ## Layout

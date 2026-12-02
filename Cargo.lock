@@ -101,6 +101,7 @@ name = "pshome-cli"
 version = "0.1.0"
 dependencies = [
  "pshome-format",
+ "serde_json",
 ]
 
 [[package]]

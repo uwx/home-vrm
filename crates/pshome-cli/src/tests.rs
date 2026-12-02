@@ -67,6 +67,31 @@ use super::*;
     }
 
     #[test]
+    fn safe_out_path_allows_nested_and_refuses_traversal() {
+        let root = Path::new("out");
+        assert_eq!(
+            safe_out_path(root, "depot/serve/a.vrm").unwrap(),
+            Path::new("out/depot/serve/a.vrm")
+        );
+        assert!(safe_out_path(root, "../Cargo.toml").is_err());
+        assert!(safe_out_path(root, "depot/../../etc/passwd").is_err());
+        assert!(safe_out_path(root, "C:/Windows/win.ini").is_err());
+        assert!(safe_out_path(root, "depot\\..\\x").is_err());
+    }
+
+    #[test]
+    fn find_subslice_locates_header_terminator() {
+        assert_eq!(find_subslice(b"a\r\n\r\nb", b"\r\n\r\n"), Some(1));
+        assert_eq!(find_subslice(b"abc", b"\r\n\r\n"), None);
+    }
+
+    #[test]
+    fn json_error_is_a_single_object() {
+        let v: serde_json::Value = serde_json::from_slice(&json_error("boom")).unwrap();
+        assert_eq!(v["error"], "boom");
+    }
+
+    #[test]
     fn declared_models_rejects_non_clothing_objects() {
         let dir = std::env::temp_dir().join(format!("pshome-noclo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
