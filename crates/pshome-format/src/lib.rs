@@ -4,8 +4,10 @@
 //! Every layout constant here was derived empirically and is asserted at
 //! parse time; see `skn` for the derivation notes.
 
+pub mod dds;
 pub mod gltf;
 pub mod mdl;
+pub mod png;
 pub mod pose;
 pub mod rig;
 pub mod skn;

@@ -1,16 +1,20 @@
 //! Minimal GLB (binary glTF 2.0) writer.
 //!
-//! Scope: one mesh, one primitive per MDL element, optional skinning. No
-//! textures and no VRM extension yet — those are M1/M2 follow-ups. The point of
-//! this module is that the output loads in a real glTF viewer, which is the
-//! only useful definition of correct for a binary container.
+//! Scope: one mesh, one primitive per MDL element, optional skinning, optional
+//! embedded PNG textures. No VRM extension yet — that is M2.
 //!
-//! Conventions:
+//! The only useful definition of correct for a binary container is that it loads
+//! in a real viewer, so the writer keeps to the spec tightly:
+//!
 //! * bufferView targets are set (`ARRAY_BUFFER` / `ELEMENT_ARRAY_BUFFER`);
 //! * every view starts on a 4-byte boundary;
+//! * `byteStride` appears **only** on vertex-attribute views, since the spec
+//!   forbids it on index and matrix views;
 //! * `POSITION` carries `min`/`max`, which glTF requires for skinned meshes;
 //! * `JOINTS_0` is `u8` VEC4 and `WEIGHTS_0` is `f32` VEC4, renormalised,
 //!   because MDL stores 4 indices but only 3 weights.
+
+use std::collections::HashMap;
 
 use crate::mdl::{attr, Element, Mdl};
 use crate::pose::Pose;
@@ -23,15 +27,58 @@ const FLOAT: u32 = 5126;
 const UNSIGNED_BYTE: u32 = 5121;
 const UNSIGNED_SHORT: u32 = 5123;
 
+/// Texture semantic hashes, from `Home.Model.Load.dll`'s name table.
+mod tex_semantic {
+    pub const COLOUR_MAP: u32 = 0x64C2_4DD8;
+    pub const NORMAL_MAP: u32 = 0xCA02_FDF9;
+    pub const ALPHA_MAP: u32 = 0xBFD1_3240;
+}
+
+/// Escape a string for embedding in JSON.
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Supplies PNG bytes for an MDL texture filename, or `None` if unavailable.
+///
+/// Kept as a callback so this crate never touches the filesystem and stays
+/// usable from WASM.
+pub type TextureResolver<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
+
 struct Builder {
     bin: Vec<u8>,
     views: Vec<String>,
     accessors: Vec<String>,
+    images: Vec<String>,
+    textures: Vec<String>,
+    materials: Vec<String>,
+    /// filename -> texture index, to avoid embedding one image repeatedly.
+    tex_cache: HashMap<String, usize>,
 }
 
 impl Builder {
     fn new() -> Self {
-        Self { bin: Vec::new(), views: Vec::new(), accessors: Vec::new() }
+        Self {
+            bin: Vec::new(),
+            views: Vec::new(),
+            accessors: Vec::new(),
+            images: Vec::new(),
+            textures: Vec::new(),
+            materials: Vec::new(),
+            tex_cache: HashMap::new(),
+        }
     }
 
     fn pad4(&mut self) {
@@ -42,9 +89,6 @@ impl Builder {
 
     /// Append a bufferView over the bytes already in `bin`, then an accessor
     /// over the whole view. Returns the accessor index.
-    ///
-    /// `byteStride` is emitted only for vertex-attribute views: the glTF spec
-    /// forbids it on index and matrix views.
     fn push_view_accessor(
         &mut self,
         start: usize,
@@ -53,15 +97,12 @@ impl Builder {
         component_type: u32,
         type_str: &str,
         count: usize,
-        count_normalized: bool,
+        normalized: bool,
         min: Option<[f32; 3]>,
         max: Option<[f32; 3]>,
     ) -> usize {
         let view_index = self.views.len();
-        let mut v = format!(
-            r#"{{"buffer":0,"byteOffset":{},"byteLength":{}"#,
-            start, len
-        );
+        let mut v = format!(r#"{{"buffer":0,"byteOffset":{},"byteLength":{}"#, start, len);
         if target == ARRAY_BUFFER && count > 0 {
             v.push_str(&format!(r#","byteStride":{}"#, len / count));
             v.push_str(&format!(r#","target":{target}"#));
@@ -76,7 +117,7 @@ impl Builder {
             r#"{{"bufferView":{},"byteOffset":0,"componentType":{},"count":{},"type":"{}""#,
             view_index, component_type, count, type_str
         );
-        if count_normalized {
+        if normalized {
             a.push_str(r#","normalized":true"#);
         }
         if let (Some(min), Some(max)) = (min, max) {
@@ -99,17 +140,14 @@ impl Builder {
         }
         let len = self.bin.len() - start;
         let count = vals.len() / comps.max(1);
-        self.push_view_accessor(
-            start,
-            len,
-            ARRAY_BUFFER,
-            FLOAT,
-            match comps { 1 => "SCALAR", 2 => "VEC2", 3 => "VEC3", 4 => "VEC4", _ => "SCALAR" },
-            count,
-            false,
-            None,
-            None,
-        )
+        let ty = match comps {
+            1 => "SCALAR",
+            2 => "VEC2",
+            3 => "VEC3",
+            4 => "VEC4",
+            _ => "SCALAR",
+        };
+        self.push_view_accessor(start, len, ARRAY_BUFFER, FLOAT, ty, count, false, None, None)
     }
 
     fn push_u8x4(&mut self, vals: &[u8]) -> usize {
@@ -117,8 +155,7 @@ impl Builder {
         let start = self.bin.len();
         self.bin.extend_from_slice(vals);
         let len = self.bin.len() - start;
-        let count = vals.len() / 4;
-        self.push_view_accessor(start, len, ARRAY_BUFFER, UNSIGNED_BYTE, "VEC4", count, false, None, None)
+        self.push_view_accessor(start, len, ARRAY_BUFFER, UNSIGNED_BYTE, "VEC4", vals.len() / 4, false, None, None)
     }
 
     fn push_u16_indices(&mut self, vals: &[u16]) -> usize {
@@ -130,9 +167,37 @@ impl Builder {
         let len = self.bin.len() - start;
         self.push_view_accessor(start, len, ELEMENT_ARRAY_BUFFER, UNSIGNED_SHORT, "SCALAR", vals.len(), false, None, None)
     }
+
+    /// Embed a PNG and return a texture index (creating an image + sampler once).
+    fn push_texture(&mut self, key: &str, png: Vec<u8>) -> usize {
+        if let Some(i) = self.tex_cache.get(key) {
+            return *i;
+        }
+        self.pad4();
+        let start = self.bin.len();
+        self.bin.extend_from_slice(&png);
+        let len = self.bin.len() - start;
+        // Image bufferViews must not carry a target.
+        let view_index = self.views.len();
+        self.views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+            start, len
+        ));
+        let image_index = self.images.len();
+        let base = key.rsplit(['\\', '/']).next().unwrap_or(key);
+        self.images.push(format!(
+            r#"{{"bufferView":{},"mimeType":"image/png","name":"{}"}}"#,
+            view_index,
+            json_escape(base)
+        ));
+        let tex_index = self.textures.len();
+        self.textures.push(format!(r#"{{"sampler":0,"source":{}}}"#, image_index));
+        self.tex_cache.insert(key.to_string(), tex_index);
+        tex_index
+    }
 }
 
-/// Format a float for JSON without exponent surprises.
+/// Format a float for JSON without emitting `inf`/`NaN` tokens.
 fn fmt(v: f32) -> String {
     if !v.is_finite() {
         return "0".into();
@@ -161,9 +226,17 @@ fn scaled_xyz(s: &crate::mdl::Stream) -> Option<Vec<f32>> {
     Some(out)
 }
 
-/// Build a GLB. When `pose`, `rig` and `skel` are supplied, the mesh is skinned
-/// to that skeleton; otherwise it is emitted as a static mesh.
+/// Build a GLB without textures.
 pub fn build(mdl: &Mdl, skel: Option<(&Skeleton, &Rig, &Pose)>) -> Vec<u8> {
+    build_with(mdl, skel, None)
+}
+
+/// Build a GLB, optionally embedding textures resolved from MDL filenames.
+pub fn build_with(
+    mdl: &Mdl,
+    skel: Option<(&Skeleton, &Rig, &Pose)>,
+    resolve: Option<TextureResolver<'_>>,
+) -> Vec<u8> {
     let mut b = Builder::new();
     let mut prims: Vec<String> = Vec::new();
 
@@ -184,7 +257,6 @@ pub fn build(mdl: &Mdl, skel: Option<(&Skeleton, &Rig, &Pose)>) -> Vec<u8> {
         }
 
         let mut attrs = Vec::new();
-        // POSITION
         b.pad4();
         let start = b.bin.len();
         for v in &pos {
@@ -217,7 +289,6 @@ pub fn build(mdl: &Mdl, skel: Option<(&Skeleton, &Rig, &Pose)>) -> Vec<u8> {
         if skel.is_some() {
             if let (Some(ji), Some(wi)) = (e.stream(attr::BLEND_INDICES), e.stream(attr::BLEND_WEIGHTS)) {
                 let nv = e.num_vertices as usize;
-                // indices: 4 bytes per vertex already
                 let mut joints = Vec::with_capacity(nv * 4);
                 for i in 0..nv {
                     let base = i * 4;
@@ -229,7 +300,6 @@ pub fn build(mdl: &Mdl, skel: Option<(&Skeleton, &Rig, &Pose)>) -> Vec<u8> {
                         joints.extend_from_slice(&[0, 0, 0, 0]);
                     }
                 }
-                // weights: 3 components per vertex -> 4, renormalised
                 let mut weights = Vec::with_capacity(nv * 4);
                 let wc = wi.components_per_vertex();
                 for i in 0..nv {
@@ -255,11 +325,75 @@ pub fn build(mdl: &Mdl, skel: Option<(&Skeleton, &Rig, &Pose)>) -> Vec<u8> {
             }
         }
 
+        // Material for this element, if the model carries one.
+        //
+        // Elements reference the material by its *instance* hash, not the base
+        // material hash: every avatar element shares base `0x1CA1FF20`
+        // ("default") while carrying a distinct instance hash.
+        let mut mat_ref = String::new();
+        if let Some(mat) = mdl
+            .materials
+            .iter()
+            .find(|m| m.instance_hash == e.material_hash)
+        {
+            let mut colour: Option<&str> = None;
+            let mut normal: Option<&str> = None;
+            let mut has_alpha = false;
+            for (h, t) in mat.texture_hashes.iter().zip(mat.textures.iter()) {
+                match *h {
+                    tex_semantic::COLOUR_MAP => colour = Some(&t.filename),
+                    tex_semantic::NORMAL_MAP => normal = Some(&t.filename),
+                    tex_semantic::ALPHA_MAP => has_alpha = true,
+                    _ => {}
+                }
+            }
+            // Fallback: PS Home names colour maps `_D` (diffuse) or `_C` (colour).
+            if colour.is_none() {
+                colour = mat
+                    .textures
+                    .iter()
+                    .map(|t| t.filename.as_str())
+                    .find(|f| {
+                        let u = f.to_ascii_uppercase();
+                        u.contains("_D.") || u.contains("_C.")
+                    });
+            }
+
+            let base = resolve
+                .zip(colour)
+                .and_then(|(r, f)| r(f).map(|png| (f, png)))
+                .map(|(f, png)| b.push_texture(f, png));
+            let nrm = resolve
+                .zip(normal)
+                .and_then(|(r, f)| r(f).map(|png| (f, png)))
+                .map(|(f, png)| b.push_texture(f, png));
+
+            let mut m = String::from("{");
+            let mut pbr = String::from(r#""pbrMetallicRoughness":{"metallicFactor":0.0,"roughnessFactor":0.9"#);
+            if let Some(ti) = base {
+                pbr.push_str(&format!(r#","baseColorTexture":{{"index":{ti}}}"#));
+            }
+            pbr.push('}');
+            m.push_str(&pbr);
+            if let Some(ti) = nrm {
+                m.push_str(&format!(r#","normalTexture":{{"index":{ti}}}"#));
+            }
+            if has_alpha {
+                m.push_str(r#","alphaMode":"MASK","alphaCutoff":0.5"#);
+            }
+            m.push_str(r#","doubleSided":true"#);
+            m.push('}');
+            let mi = b.materials.len();
+            b.materials.push(m);
+            mat_ref = format!(r#","material":{mi}"#);
+        }
+
         let ia = b.push_u16_indices(&tris);
         prims.push(format!(
-            r#"{{"attributes":{{{}}},"indices":{},"mode":4}}"#,
+            r#"{{"attributes":{{{}}},"indices":{}{},"mode":4}}"#,
             attrs.join(","),
-            ia
+            ia,
+            mat_ref
         ));
     }
 
@@ -291,7 +425,6 @@ pub fn build(mdl: &Mdl, skel: Option<(&Skeleton, &Rig, &Pose)>) -> Vec<u8> {
             nodes.push(node);
         }
 
-        // inverse bind matrices
         b.pad4();
         let start = b.bin.len();
         for i in 0..nb {
@@ -322,15 +455,11 @@ pub fn build(mdl: &Mdl, skel: Option<(&Skeleton, &Rig, &Pose)>) -> Vec<u8> {
     scene_root.push(mesh_node.to_string());
 
     let skin = if has_skin {
-        Some(
-            nodes
-                .iter()
-                .find(|n| n.starts_with("__SKIN__"))
-                .cloned()
-                .unwrap()
-                .trim_start_matches("__SKIN__")
-                .to_string(),
-        )
+        nodes
+            .iter()
+            .find(|n| n.starts_with("__SKIN__"))
+            .cloned()
+            .map(|s| s.trim_start_matches("__SKIN__").to_string())
     } else {
         None
     };
@@ -344,6 +473,14 @@ pub fn build(mdl: &Mdl, skel: Option<(&Skeleton, &Rig, &Pose)>) -> Vec<u8> {
     json.push_str(&format!(r#""scene":0,"scenes":[{{"nodes":[{}]}}],"#, scene_root.join(",")));
     json.push_str(&format!(r#""nodes":[{}],"#, nodes.join(",")));
     json.push_str(&format!(r#""meshes":[{{"primitives":[{}]}}],"#, prims.join(",")));
+    if !b.materials.is_empty() {
+        json.push_str(&format!(r#""materials":[{}],"#, b.materials.join(",")));
+    }
+    if !b.textures.is_empty() {
+        json.push_str(r#""samplers":[{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}],"#);
+        json.push_str(&format!(r#""textures":[{}],"#, b.textures.join(",")));
+        json.push_str(&format!(r#""images":[{}],"#, b.images.join(",")));
+    }
     json.push_str(&format!(r#""accessors":[{}],"#, b.accessors.join(",")));
     json.push_str(&format!(r#""bufferViews":[{}],"#, b.views.join(",")));
     if let Some(s) = skin {
@@ -351,7 +488,6 @@ pub fn build(mdl: &Mdl, skel: Option<(&Skeleton, &Rig, &Pose)>) -> Vec<u8> {
     }
     json.push_str(&format!(r#""buffers":[{{"byteLength":{}}}]}}"#, bin.len()));
 
-    // ---- GLB container ----------------------------------------------------
     let mut json_bytes = json.into_bytes();
     while json_bytes.len() % 4 != 0 {
         json_bytes.push(b' ');
@@ -379,8 +515,6 @@ mod tests {
         assert_eq!(fmt(0.0), "0");
         assert_eq!(fmt(-0.5), "-0.5");
         assert_eq!(fmt(f32::NAN), "0");
-        // JSON has no exponent-free requirement, but the writer must never emit
-        // a bare `inf`/`NaN` token and must round-trip.
         for v in [1e-9f32, -1e-9, 1.788, -0.563_342_3, 65504.0, 1e-20] {
             let s = fmt(v);
             assert!(!s.contains("inf") && !s.contains("NaN"), "{s}");

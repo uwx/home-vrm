@@ -149,6 +149,43 @@ fn avatar_mdl_decodes() {
 }
 
 #[test]
+fn glb_embeds_textures() {
+    let Some(root) = corpus() else { return };
+    let mb = std::fs::read(root.join(AVATAR_MDL)).unwrap();
+    let m = mdl::parse(&mb).unwrap();
+
+    let calls = std::cell::Cell::new(0usize);
+    let resolve = |name: &str| -> Option<Vec<u8>> {
+        calls.set(calls.get() + 1);
+        let rel = name.trim_start_matches(['\\', '/']).replace('\\', "/");
+        let bytes = std::fs::read(root.join(&rel)).ok()?;
+        let img = pshome_format::dds::parse(&bytes).ok()?;
+        Some(pshome_format::png::encode_rgba(img.width, img.height, &img.rgba))
+    };
+
+    let glb = pshome_format::gltf::build_with(&m, None, Some(&resolve));
+    assert!(calls.get() > 0, "resolver was never consulted");
+    assert!(glb.len() < 4 * 1024 * 1024, "GLB is {} bytes; compression regressed", glb.len());
+
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+
+    assert!(json.contains(r#""images":["#));
+    assert!(json.contains(r#""mimeType":"image/png""#));
+    assert!(json.contains(r#""baseColorTexture""#));
+    assert!(json.contains(r#""samplers":["#));
+    // One material per element, since every element has a distinct instance hash.
+    assert_eq!(json.matches(r#""pbrMetallicRoughness""#).count(), m.elements.len());
+
+    let bin_off = 20 + json_len;
+    let bin = &glb[bin_off + 8..];
+    assert!(
+        bin.windows(8).any(|w| w == b"\x89PNG\r\n\x1a\n"),
+        "expected an embedded PNG signature in the BIN chunk"
+    );
+}
+
+#[test]
 fn glb_export_is_well_formed() {
     let Some(root) = corpus() else { return };
     let mb = std::fs::read(root.join(AVATAR_MDL)).unwrap();

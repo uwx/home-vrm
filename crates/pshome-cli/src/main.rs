@@ -101,14 +101,93 @@ fn inspect_mdl(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn export_glb(args: &[String]) -> ExitCode {
-    let mut mdl_path: Option<PathBuf> = None;
-    let mut skn_path: Option<PathBuf> = None;
+fn fnv1a64(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for c in b {
+        h ^= *c as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn inspect_dds(args: &[String]) -> ExitCode {
+    let mut path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "-o" | "--out" => out = it.next().map(PathBuf::from),
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            s => path = Some(PathBuf::from(s)),
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("usage: pshome-cli dds <file.dds> [-o out.png]");
+        return ExitCode::from(2);
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let img = match dds::parse(&bytes) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "{}x{} {:?}  rgba_fnv1a64=0x{:016X}",
+        img.width,
+        img.height,
+        img.format,
+        fnv1a64(&img.rgba)
+    );
+    if let Some(out) = out {
+        let png = png::encode_rgba(img.width, img.height, &img.rgba);
+        if let Err(e) = std::fs::write(&out, &png) {
+            eprintln!("cannot write {}: {e}", out.display());
+            return ExitCode::FAILURE;
+        }
+        println!("wrote     {} ({} bytes)", out.display(), png.len());
+    }
+    ExitCode::SUCCESS
+}
+
+/// Walk up from `start` looking for a directory that looks like a Home USRDIR
+/// (contains the shared asset roots the MDL filenames are relative to).
+fn detect_corpus_root(start: &std::path::Path) -> Option<PathBuf> {
+    let mut cur = start.to_path_buf();
+    for _ in 0..8 {
+        for marker in ["FURNITURE", "ENVIRONMENTS", "TOOLS", "CHARACTERS_V2"] {
+            if cur.join(marker).is_dir() {
+                return Some(cur);
+            }
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn export_glb(args: &[String]) -> ExitCode {
+    let mut mdl_path: Option<PathBuf> = None;
+    let mut skn_path: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut corpus: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
             "--skn" => skn_path = it.next().map(PathBuf::from),
+            "--corpus" => corpus = it.next().map(PathBuf::from),
             "-o" | "--out" => out = it.next().map(PathBuf::from),
             "-h" | "--help" => usage(),
             s if s.starts_with('-') => {
@@ -180,9 +259,33 @@ fn export_glb(args: &[String]) -> ExitCode {
         skel_store = Some((sk, rig, pose));
     }
 
+    // MDL texture filenames are relative to the corpus root (USRDIR).
+    let root = corpus.or_else(|| mdl_path.parent().and_then(detect_corpus_root));
+    let hit = std::cell::Cell::new(0usize);
+    let miss = std::cell::Cell::new(0usize);
+    let resolve = |name: &str| -> Option<Vec<u8>> {
+        let root = root.as_ref()?;
+        let rel = name.trim_start_matches(['\\', '/']).replace('\\', "/");
+        match std::fs::read(root.join(&rel)).ok().and_then(|b| dds::parse(&b).ok()) {
+            Some(img) => {
+                hit.set(hit.get() + 1);
+                Some(png::encode_rgba(img.width, img.height, &img.rgba))
+            }
+            None => {
+                miss.set(miss.get() + 1);
+                None
+            }
+        }
+    };
+    let resolver: Option<gltf::TextureResolver> = if root.is_some() {
+        Some(&resolve as &dyn Fn(&str) -> Option<Vec<u8>>)
+    } else {
+        None
+    };
+
     let glb = match &skel_store {
-        Some((sk, rig, pose)) => gltf::build(&m, Some((sk, rig, pose))),
-        None => gltf::build(&m, None),
+        Some((sk, rig, pose)) => gltf::build_with(&m, Some((sk, rig, pose)), resolver),
+        None => gltf::build_with(&m, None, resolver),
     };
 
     if let Err(e) = std::fs::write(&out, &glb) {
@@ -199,6 +302,15 @@ fn export_glb(args: &[String]) -> ExitCode {
         m.elements.iter().filter_map(|e| e.triangle_count()).sum::<usize>(),
         if skel_store.is_some() { ", skinned" } else { ", static" }
     );
+    match root {
+        Some(r) => println!(
+            "textures  {} resolved, {} missing (corpus {})",
+            hit.get(),
+            miss.get(),
+            r.display()
+        ),
+        None => println!("textures  none (no corpus root found; pass --corpus)"),
+    }
     ExitCode::SUCCESS
 }
 
@@ -213,6 +325,9 @@ fn main() -> ExitCode {
         }
         if args[0] == "glb" {
             return export_glb(&args[1..]);
+        }
+        if args[0] == "dds" {
+            return inspect_dds(&args[1..]);
         }
         eprintln!("unknown subcommand {:?}\n", args[0]);
         usage();

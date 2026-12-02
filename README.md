@@ -9,16 +9,16 @@ already exists elsewhere.
 
 ## Status
 
-**M0 complete. M1 geometry complete** — MDL decodes and exports to a structurally
-valid, skinned GLB (verified by rendering from the exported bytes). Textures,
-materials and the VRM extension remain.
+**M0, M1 and M1b complete.** A full avatar outfit — skeleton, skinned mesh,
+materials and textures — exports to a 1.14 MB GLB that loads in a standard glTF
+viewer. The VRM extension remains.
 
 | Milestone | Scope | State |
 |---|---|---|
 | M0 | SKN skeleton → rig + bind pose | done |
-| M1 | MDL → glTF geometry + skin | **done** |
-| M1b | DDS/DXT → RGBA, materials into GLB | not started |
-| M2 | VRM 1.0 writer + humanoid map | not started |
+| M1 | MDL → glTF geometry + skin | done |
+| M1b | DDS/DXT → PNG, materials + textures in GLB | done |
+| M2 | VRM 1.0 writer + humanoid map + A-pose→T-pose | not started |
 | M3 | Catalogue manifest (14,340 objects, 9,876 clothing) | not started |
 | M4 | Webapp (three.js preview, slot UI) | not started |
 | M5 | QA | not started |
@@ -88,6 +88,62 @@ with the winding flipped on odd steps, and strips are stitched with degenerate
 triangles that must be discarded. Interpreting it as a triangle list yields a
 garbled mesh: on the torso element 4,502 of 10,587 candidate triples are
 degenerate stitches. Verified by rendering both the MDL and the exported GLB.
+
+## Textures and materials
+
+DDS with DXT1/DXT5 (BC1/BC3) plus uncompressed 32-bit. Only the top mip is
+decoded. Both block decoders are cross-checked against an independent Python
+implementation written from the spec and agree byte-for-byte:
+
+| file | format | RGBA fnv1a64 (both implementations) |
+|---|---|---|
+| `BENCHWOOD_D.DDS` | DXT1 512² | `0xC9BACADE3EA10F60` |
+| `MANSION_GRANDENTRANCE_MARBLE_FLOOR_N.DDS` | DXT5 512² | `0x984FBAF24C5972F3` |
+
+**Elements reference materials by *instance* hash, not base hash.** Every avatar
+element shares base `0x1CA1FF20` (`default`); matching on the base hash silently
+resolves zero materials and produces an untextured export.
+
+Texture selection is by semantic hash in `material.texture_hashes`:
+`0x64C24DD8` colour, `0xCA02FDF9` normal, `0xBFD13240` alpha (→ `alphaMode:
+MASK`). The colour map falls back to a `_D`/`_C` filename suffix when the hash is
+absent.
+
+**PNG compression matters.** Encoding with stored DEFLATE produced an 8.5 MB GLB
+for one outfit; real DEFLATE (`miniz_oxide`) brings it to **1.14 MB**. That is
+the difference between a usable browser download and not. `miniz_oxide` is the
+crate's only dependency — pure Rust and wasm-clean, so the WASM target stays
+viable.
+
+Known cosmetic defect: `material.filename` decodes one character short
+(`onfig\materials\atg_materials.xml`). The field is unused — texture selection
+goes through `texture_hashes` — but it indicates that particular offset is
+misread by one byte.
+
+## Verification
+
+Every layer is checked against an independent implementation or by round-tripping
+through bytes, not by inspection:
+
+| Claim | How it is proven |
+|---|---|
+| DXT1/DXT5 decode | independent Python decoder from the spec; RGBA fnv1a64 identical on 8 textures |
+| PNG encode | chunks re-walked, CRCs recomputed, IDAT inflated, scanlines compared to input |
+| GLB container | chunk lengths, 4-byte alignment, accessor/view/buffer bounds, `maxidx < verts` |
+| Skinning | `ibm × bind == identity` unit test; 81 joints, IBM count matches |
+| Geometry | render the *exported GLB bytes* and compare to the source MDL render |
+| Textures in GLB | extract PNG from BIN chunk, inflate, hash — matches source DDS 8/8 |
+| Rig selection | foreign 81-bone rig rejected by id; A-pose angle asserted at 55.9° |
+
+One bug this caught: a naive BC3 decoder that lets the colour pass overwrite
+alpha silently destroys transparency. It went unnoticed on opaque normal maps and
+only showed up on hair and glass. `dds` keeps alpha for DXT5 and takes it from
+the colour block only for DXT1.
+
+Note on the preview render: the head appears noisy because this outfit's MDL
+contains only a hair shell — the head geometry belongs to the separate
+`HeadSkeleton` aux rig. That is expected, not a UV fault; the collar and tie
+orientation confirm V is not flipped.
 
 ## Usage
 
