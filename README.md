@@ -108,9 +108,10 @@ element shares base `0x1CA1FF20` (`default`); matching on the base hash silently
 resolves zero materials and produces an untextured export.
 
 Texture selection is by semantic hash in `material.texture_hashes`:
-`0x64C24DD8` colour, `0xCA02FDF9` normal, `0xBFD13240` alpha (→ `alphaMode:
-MASK`). The colour map falls back to a `_D`/`_C` filename suffix when the hash is
-absent.
+`0x64C24DD8` colour, `0xCA02FDF9` normal, `0xBFD13240` alpha map, whose coverage is
+merged into the colour texture and makes the material a cut-out (see
+"The alpha map" below). The colour map falls back to a `_D`/`_C` filename suffix
+when the hash is absent.
 
 **PNG compression matters.** Encoding with stored DEFLATE produced an 8.5 MB GLB
 for one outfit; real DEFLATE (`miniz_oxide`) brings it to **1.14 MB**. That is
@@ -164,6 +165,34 @@ avatar surface as cut-out.
 On the hostess outfit `renderStateBits = 12` (z-write + cull) so all five
 materials are **opaque and single-sided**, except the martini glass at 13, which
 blends. That matches what the PS3 did.
+
+### The alpha map (hair)
+
+Hair keeps its coverage in a **separate texture**, the `0xBFD13240` slot
+(`male01_hair_spiky_a.dds`). The colour map next to it is an opaque DXT1 with a
+flat grey fill between the hair cards, and glTF reads alpha only from the base
+colour texture. Noticing the slot and setting `alphaMode` without ever merging the
+map therefore produced a solid helmet of grey fill: the colour PNG was 100%
+opaque. `alpha.rs` now folds the map into the colour texture's alpha (its mean
+RGB, since DXT1 565 rounding leaves the channels slightly unequal), and the
+resolver is handed the alpha map's name for exactly that (`TextureResolver` takes
+an `Option<&str>`). A missing alpha map is reported like any other missing
+texture.
+
+A material with an alpha map is always exported as `MASK`. Home draws hair
+blended *with* z-write (`renderStateBits` 0xD), which glTF cannot express; plain
+`BLEND` writes no depth and sorts per material, so overlapping hair cards flicker.
+An existing cutoff is kept, otherwise 0.5.
+
+**Colour-map alpha is not transparency by itself.** Of 733 materials in 413
+avatar models, 25 have an alpha-map slot and all 25 are hair. But 19 of the
+materials the render state marks opaque have a DXT5 colour map with real alpha,
+and that alpha is usually *not* coverage: the high-top shoes carry 99%
+"transparent" pixels, which is packed specular data. So without an alpha map the
+render state alone decides, as above. The genuine unknowns in that group are a
+few decal-like items (a tattoo mesh at 100% alpha, a hat texture named
+`…_C_A.DDS`); those follow the game's own opaque state until there is evidence
+that the game blended them.
 
 ## Outfit assembly
 

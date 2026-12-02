@@ -124,7 +124,18 @@ fn inspect_mdl(args: &[String]) -> ExitCode {
         }
     }
     for mat in &m.materials {
-        println!("  mat 0x{:08X} {:?}", mat.instance_hash, mat.filename);
+        let spec = pshome_format::material::spec(mat);
+        println!(
+            "  mat 0x{:08X} {:?}  base=0x{:08X} {:?} rs=0x{:X} test_ref={} -> {}{}",
+            mat.instance_hash,
+            mat.filename,
+            mat.material_hash,
+            spec.shade,
+            mat.render_state_bits,
+            mat.alpha_test_ref,
+            spec.alpha_mode_str(),
+            if spec.double_sided { " double-sided" } else { "" }
+        );
         for (h, t) in mat.texture_hashes.iter().zip(mat.textures.iter()) {
             println!("        tex 0x{h:08X} {:?}", t.filename);
         }
@@ -394,8 +405,15 @@ fn finish_export(
     let hit = std::cell::Cell::new(0usize);
     let missing_names = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
     let index = textures::Index::new(search.clone()).with_skin(skin_tone);
-    let resolve = |n: &str| -> Option<Vec<u8>> {
-        match index.resolve(n) {
+    let resolve = |n: &str, a: Option<&str>| -> Option<Vec<u8>> {
+        // An alpha map that cannot be found leaves the hair a solid block of the
+        // colour map's grey fill, so it is reported like any other missing texture.
+        if let Some(a) = a {
+            if !index.is_empty() && index.path_for(a).is_none() {
+                missing_names.borrow_mut().insert(pshome_format::shared::basename(a));
+            }
+        }
+        match index.resolve(n, a) {
             Some(png) => {
                 hit.set(hit.get() + 1);
                 Some(png)
@@ -413,7 +431,7 @@ fn finish_export(
     let resolver: Option<gltf::TextureResolver> = if search.is_empty() {
         None
     } else {
-        Some(&resolve as &dyn Fn(&str) -> Option<Vec<u8>>)
+        Some(&resolve as &dyn Fn(&str, Option<&str>) -> Option<Vec<u8>>)
     };
 
     let totals = outfit::totals(&m);
@@ -1944,12 +1962,25 @@ fn export_glb(args: &[String]) -> ExitCode {
     let root = corpus.or_else(|| mdl_path.parent().and_then(detect_corpus_root));
     let hit = std::cell::Cell::new(0usize);
     let miss = std::cell::Cell::new(0usize);
-    let resolve = |name: &str| -> Option<Vec<u8>> {
+    let read_dds = |name: &str| -> Option<dds::Image> {
         let root = root.as_ref()?;
         let rel = name.trim_start_matches(['\\', '/']).replace('\\', "/");
-        match std::fs::read(root.join(&rel)).ok().and_then(|b| dds::parse(&b).ok()) {
-            Some(img) => {
+        std::fs::read(root.join(&rel)).ok().and_then(|b| dds::parse(&b).ok())
+    };
+    let resolve = |name: &str, alpha: Option<&str>| -> Option<Vec<u8>> {
+        match read_dds(name) {
+            Some(mut img) => {
                 hit.set(hit.get() + 1);
+                if let Some(map) = alpha.and_then(read_dds) {
+                    pshome_format::alpha::apply_map(
+                        &mut img.rgba,
+                        img.width as usize,
+                        img.height as usize,
+                        &map.rgba,
+                        map.width as usize,
+                        map.height as usize,
+                    );
+                }
                 Some(png::encode_rgba(img.width, img.height, &img.rgba))
             }
             None => {
@@ -1959,7 +1990,7 @@ fn export_glb(args: &[String]) -> ExitCode {
         }
     };
     let resolver: Option<gltf::TextureResolver> = if root.is_some() {
-        Some(&resolve as &dyn Fn(&str) -> Option<Vec<u8>>)
+        Some(&resolve as &dyn Fn(&str, Option<&str>) -> Option<Vec<u8>>)
     } else {
         None
     };

@@ -169,6 +169,22 @@ impl MaterialSpec {
             AlphaMode::Blend => "BLEND",
         }
     }
+
+    /// The alpha mode once it is known whether the material has a separate alpha
+    /// map (`alphaMap`, used by hair).
+    ///
+    /// With a map the coverage is real, so the result is always a cut-out: an
+    /// existing cutoff is kept, otherwise 0.5. Home draws hair blended *with*
+    /// z-write, which glTF cannot express; plain BLEND does not write depth and
+    /// sorts per material, so overlapping hair cards flicker. Without a map the
+    /// render state alone decides.
+    pub fn alpha_with_map(&self, has_alpha_map: bool) -> AlphaMode {
+        match (has_alpha_map, self.alpha) {
+            (true, AlphaMode::Mask(r)) => AlphaMode::Mask(r),
+            (true, _) => AlphaMode::Mask(0.5),
+            (false, a) => a,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -292,6 +308,35 @@ mod tests {
         ];
         for h in known {
             assert_ne!(classify(h), ShadeClass::Unknown, "{h:#x}");
+        }
+    }
+
+    fn spec_with(alpha: AlphaMode) -> MaterialSpec {
+        MaterialSpec { alpha, ..spec(&mat(base::HAIR)) }
+    }
+
+    /// Hair carries its coverage in a separate alpha map. Whatever the render
+    /// state says (hair is often declared blended), the result must be a cut-out
+    /// once there is a map: a single blended material sorts wrongly across
+    /// overlapping hair cards, and an opaque one shows the colour map's grey fill.
+    #[test]
+    fn an_alpha_map_makes_the_material_a_cutout() {
+        assert_eq!(spec_with(AlphaMode::Opaque).alpha_with_map(true), AlphaMode::Mask(0.5));
+        assert_eq!(spec_with(AlphaMode::Blend).alpha_with_map(true), AlphaMode::Mask(0.5));
+    }
+
+    #[test]
+    fn an_existing_cutoff_is_kept() {
+        assert_eq!(spec_with(AlphaMode::Mask(0.3)).alpha_with_map(true), AlphaMode::Mask(0.3));
+    }
+
+    /// Without a map the render state alone decides. Colour-map alpha on opaque
+    /// materials is *not* transparency in Home: high-top shoes carry a 99% "see
+    /// through" DXT5 alpha that is packed specular data.
+    #[test]
+    fn without_a_map_the_render_state_decides() {
+        for a in [AlphaMode::Opaque, AlphaMode::Blend, AlphaMode::Mask(0.4)] {
+            assert_eq!(spec_with(a).alpha_with_map(false), a);
         }
     }
 }

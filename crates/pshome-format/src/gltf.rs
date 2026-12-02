@@ -53,9 +53,14 @@ fn json_escape(s: &str) -> String {
 
 /// Supplies PNG bytes for an MDL texture filename, or `None` if unavailable.
 ///
+/// The second argument is the material's separate alpha map, when it has one
+/// (hair): the returned PNG must carry that coverage in its alpha channel, because
+/// glTF reads alpha only from the base colour texture. It is `None` for every
+/// other texture.
+///
 /// Kept as a callback so this crate never touches the filesystem and stays
 /// usable from WASM.
-pub type TextureResolver<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
+pub type TextureResolver<'a> = &'a dyn Fn(&str, Option<&str>) -> Option<Vec<u8>>;
 
 /// Pack a model's per-vertex weights into glTF's four-wide, normalised form.
 ///
@@ -253,7 +258,9 @@ impl Builder {
             start, len
         ));
         let image_index = self.images.len();
-        let base = key.rsplit(['\\', '/']).next().unwrap_or(key);
+        // A merged colour+alpha texture is keyed "colour|alpha"; name it after the colour.
+        let name = key.split('|').next().unwrap_or(key);
+        let base = name.rsplit(['\\', '/']).next().unwrap_or(name);
         self.images.push(format!(
             r#"{{"bufferView":{},"mimeType":"image/png","name":"{}"}}"#,
             view_index,
@@ -406,12 +413,12 @@ pub fn build_full(
         if let Some(mat) = mat {
             let mut colour: Option<&str> = None;
             let mut normal: Option<&str> = None;
-            let mut has_alpha = false;
+            let mut alpha: Option<&str> = None;
             for (h, t) in mat.texture_hashes.iter().zip(mat.textures.iter()) {
                 match *h {
                     tex_semantic::COLOUR_MAP => colour = Some(&t.filename),
                     tex_semantic::NORMAL_MAP => normal = Some(&t.filename),
-                    tex_semantic::ALPHA_MAP => has_alpha = true,
+                    tex_semantic::ALPHA_MAP => alpha = Some(&t.filename),
                     _ => {}
                 }
             }
@@ -427,26 +434,23 @@ pub fn build_full(
                     });
             }
 
-            let base = resolve
-                .zip(colour)
-                .and_then(|(r, f)| r(f).map(|png| (f, png)))
-                .map(|(f, png)| b.push_texture(f, png));
+            // The colour map carries the alpha map's coverage when there is one, so
+            // it is cached under both names.
+            let base = resolve.zip(colour).and_then(|(r, f)| {
+                let key = match alpha {
+                    Some(a) => format!("{f}|{a}"),
+                    None => f.to_string(),
+                };
+                r(f, alpha).map(|png| b.push_texture(&key, png))
+            });
             let nrm = resolve
                 .zip(normal)
-                .and_then(|(r, f)| r(f).map(|png| (f, png)))
-                .map(|(f, png)| b.push_texture(f, png));
+                .and_then(|(r, f)| r(f, None).map(|png| b.push_texture(f, png)));
 
+            // With an alpha map the coverage is real and the material is a cut-out
+            // (see `MaterialSpec::alpha_with_map`); otherwise render state decides.
             let spec = crate::material::spec(mat);
-            // Fallback: a hair material that carries an alpha map but no alpha
-            // test still needs cutout, otherwise the silhouette is solid.
-            let alpha_mode = match spec.alpha {
-                crate::material::AlphaMode::Opaque
-                    if has_alpha && spec.shade == crate::material::ShadeClass::Hair =>
-                {
-                    crate::material::AlphaMode::Mask(0.5)
-                }
-                a => a,
-            };
+            let alpha_mode = spec.alpha_with_map(alpha.is_some());
 
             let mut m = String::from("{");
             let mut pbr = format!(

@@ -156,7 +156,7 @@ fn glb_embeds_textures() {
     let m = mdl::parse(&mb).unwrap();
 
     let calls = std::cell::Cell::new(0usize);
-    let resolve = |name: &str| -> Option<Vec<u8>> {
+    let resolve = |name: &str, _alpha: Option<&str>| -> Option<Vec<u8>> {
         calls.set(calls.get() + 1);
         let rel = name.trim_start_matches(['\\', '/']).replace('\\', "/");
         let bytes = std::fs::read(root.join(&rel)).ok()?;

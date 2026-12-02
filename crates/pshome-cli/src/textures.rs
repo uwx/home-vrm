@@ -11,7 +11,7 @@ use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use pshome_format::{agf, dds, face, png, skin};
+use pshome_format::{agf, alpha, dds, face, png, skin};
 
 pub struct Index {
     roots: Vec<PathBuf>,
@@ -51,7 +51,10 @@ impl Index {
     /// skin maps (see `skin`), then any face layer the game would have added (see
     /// `face::LAYERS`) is painted on top, so brows keep their own colour. A layer
     /// whose mask is absent or unreadable is skipped, leaving the plain map.
-    pub fn resolve(&self, name: &str) -> Option<Vec<u8>> {
+    ///
+    /// `alpha` is the material's separate alpha map (hair); its coverage becomes
+    /// the PNG's alpha channel. When it is absent the colour map is returned as is.
+    pub fn resolve(&self, name: &str, alpha: Option<&str>) -> Option<Vec<u8>> {
         let bytes = std::fs::read(self.path_for(name)?).ok()?;
         let mut img = dds::parse(&bytes).ok()?;
         if let Some(male) = skin::tone_target(name) {
@@ -65,6 +68,20 @@ impl Index {
             if let Some(mask) = mask {
                 face::composite(&mut img.rgba, img.width as usize, img.height as usize, &mask, layer.colour, layer.opacity);
             }
+        }
+        if let Some(map) = alpha
+            .and_then(|a| self.path_for(a))
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| dds::parse(&b).ok())
+        {
+            alpha::apply_map(
+                &mut img.rgba,
+                img.width as usize,
+                img.height as usize,
+                &map.rgba,
+                map.width as usize,
+                map.height as usize,
+            );
         }
         Some(png::encode_rgba(img.width, img.height, &img.rgba))
     }
