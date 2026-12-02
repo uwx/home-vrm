@@ -1,11 +1,14 @@
 //! Shared textures that item archives reference but do not contain.
 //!
 //! Avatar models name their skin and eye textures by game-install path
-//! (`characters_v2/female/female01/shared textures/female01_skin_head_white_c.dds`),
-//! and those files live on the disc, not in the head's own archive. The head
-//! object marks the colour maps `generated` because the game overrides them with
-//! the player's face settings at runtime — but the MDL material still names the
-//! default textures, which is exactly the default face.
+//! (`characters_v2/female/female01/shared textures/female01_skin_head_white_c.dds`,
+//! `generic_shared_textures/characters/male01_skin_body_white_c.dds`), and those
+//! files live on the disc, not in the item's own archive. The head object marks
+//! the colour maps `generated` because the game overrides them with the player's
+//! face settings at runtime — but the MDL material still names the default
+//! textures, which is exactly the default face. The body skin atlas is the same
+//! story: a hands item such as a glove carries the glove's own texture but leaves
+//! its bare-arm part pointing at the shared skin.
 //!
 //! Each file is available from some depot object that happens to bundle it. These
 //! are the smallest such objects, found by scanning the corpus for an exact
@@ -41,6 +44,24 @@ pub const SOURCES: &[Source] = &[
     Source {
         archive: "3D2CCA12-78AF4A6C-82133897-C33AD1CC_T032",
         provides: &["generic01_eye_browndark_c.dds"],
+    },
+    // The body skin atlas, for any hands/torso/legs item that is not itself a
+    // bare-skin item. Both archives are small bare-feet items.
+    Source {
+        archive: "00000000-00000000-00000000-00050038_T000",
+        provides: &[
+            "male01_skin_body_white_c.dds",
+            "male01_skin_body_white_s.dds",
+            "male01_skin_body_n.dds",
+        ],
+    },
+    Source {
+        archive: "00000000-00000000-00000000-01050048_T000",
+        provides: &[
+            "female01_skin_body_white_c.dds",
+            "female01_skin_body_s.dds",
+            "female01_skin_body_n.dds",
+        ],
     },
 ];
 
@@ -90,6 +111,24 @@ mod tests {
                 !sources_for([*t]).is_empty(),
                 "no depot source for {t}"
             );
+        }
+    }
+
+    /// The skin atlas a hands model falls back to for its bare-arm part. Taken
+    /// from the Vampire Gloves (Men) and Fox Tail models. Without it, any hands
+    /// item that is not Bare Hands rendered its forearm as untextured white,
+    /// because only the Bare Hands archive happened to carry the atlas.
+    #[test]
+    fn every_body_skin_texture_is_provided() {
+        for t in [
+            r"\generic_shared_textures\characters\male01_skin_body_white_c.dds",
+            r"\generic_shared_textures\characters\male01_skin_body_white_s.dds",
+            r"\generic_shared_textures\characters\male01_skin_body_n.dds",
+            r"\generic_shared_textures\characters\female01_skin_body_white_c.dds",
+            r"\generic_shared_textures\characters\female01_skin_body_s.dds",
+            r"\generic_shared_textures\characters\female01_skin_body_n.dds",
+        ] {
+            assert!(!sources_for([t]).is_empty(), "no depot source for {t}");
         }
     }
 

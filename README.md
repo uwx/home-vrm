@@ -684,14 +684,22 @@ names the baked textures the engine overrides, and they are ordinary files.
 |---|---|---|
 | skin | `male01_skin_head_white_c/n/s.dds`, `female01_skin_head_white_c/n/s.dds` | full face: skin tone, lips, lids, blush, ears |
 | eyes | `generic01_eye_browndark_c.dds` | iris |
+| body skin | `generic_shared_textures/characters/{male01,female01}_skin_body_white_c/s.dds`, `_n.dds` | the bare arm of any hands item that is not Bare Hands |
 
-They live on the game disc, not in the head's archive, so `shared.rs` lists the
+They live on the game disc, not in the item's own archive, so `shared.rs` lists the
 smallest depot objects that happen to bundle each one (a male head-texture
-object, a female one, and an eye object; about 0.3–0.6 MB each). `build` notices
+object, a female one, an eye object, and a small bare-feet item per gender for the
+body atlas; about 0.3–0.7 MB each). `build` notices
 which referenced textures nothing provides, fetches those archives once, and
 caches them under `out/depot/build/_shared/`. Texture lookup is by exact path
 first, then by case-insensitive file name across every root, which is also what
 makes Linux and macOS work (the depot is upper case, the MDL lower case).
+
+The body atlas matters more than it looks. Hands items such as gloves or the Fox
+Tail are complete hand-and-arm meshes in two parts: the item's own texture for
+the glove or tail, and the shared skin for the bare forearm. Only the Bare Hands
+archive carried that atlas, so picking any other hands item (which correctly
+evicts Bare Hands, one item per slot) left the forearm untextured and white.
 
 Verified: the baked map lands on the Home head mesh with every feature on its
 vertex, so the two share a UV layout.
