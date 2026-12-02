@@ -14,7 +14,7 @@
 //! torso blend between the two, which is the correct behaviour and shows up as
 //! a slight stretch at the shoulder.
 
-use crate::mdl::{attr, Element, Stream};
+use crate::mdl::{attr, Element, Mdl, Stream};
 use crate::pose::{mat4_mul, quat_mul, quat_pos_to_mat4, Pose};
 use crate::rig::Rig;
 use crate::skn::Skeleton;
@@ -124,8 +124,12 @@ pub enum Pivot {
 }
 
 /// Raise the arms to horizontal using the default pivot.
+///
+/// The default is `UpperArm` (the anatomically correct joint) combined with
+/// [`repaint_shoulder_weights`]; the clavicle pivot is kept for comparison but
+/// lifts the arm, because the clavicle root is at the sternum.
 pub fn to_t_pose(sk: &Skeleton, rig: &Rig) -> Option<Tpose> {
-    to_t_pose_with(sk, rig, Pivot::Shoulder)
+    to_t_pose_with(sk, rig, Pivot::UpperArm)
 }
 
 /// Raise the arms to horizontal about the chosen joint.
@@ -361,6 +365,108 @@ impl Tpose {
             self.rebake_element(e);
         }
         out
+    }
+}
+
+/// Move deltoid weights from the clavicle to the upper arm.
+///
+/// PS Home weights the sleeve to `LeftShoulder`/`RightShoulder` — 101 vertices
+/// spanning x 0.082–0.173 on the female hostess, all well outboard of the
+/// clavicle origin at x 0.017. Those are deltoid vertices, and they belong to
+/// the humerus: leaving them on the clavicle is what creases the shoulder when
+/// the arm is raised, and rotating the clavicle instead lifts the whole arm
+/// 11 cm because the clavicle root sits at the sternum.
+///
+/// The transfer is graded across `[x0, x1]` in lateral distance so the boundary
+/// moves smoothly from clavicle to arm rather than stepping, which is what a
+/// rigger would paint by hand.
+pub fn repaint_shoulder_weights(mdl: &mut Mdl, rig: &Rig, x0: f32, x1: f32) {
+    // A raised arm must carry everything that shapes the upper arm. On the
+    // hostess those are the clavicle (76 verts in the shoulder band) *and* the
+    // twist helpers (44 verts) — and the helpers are children of
+    // `LeftShoulder`, not `LeftArm`, so rotating the arm joint leaves them
+    // behind and folds the upper arm into a kink.
+    let pairs = [
+        ("LeftShoulder", "LeftArm"),
+        ("RightShoulder", "RightArm"),
+        ("LeftArmTwistHelper1", "LeftArm"),
+        ("LeftArmTwistHelper2", "LeftArm"),
+        ("RightArmTwistHelper1", "RightArm"),
+        ("RightArmTwistHelper2", "RightArm"),
+        ("LeftArm_Helper1", "LeftArm"),
+        ("LeftArm_Helper2", "LeftArm"),
+        ("RightArm_Helper1", "RightArm"),
+        ("RightArm_Helper2", "RightArm"),
+    ];
+    for (sh_name, arm_name) in pairs {
+        let (Some(sh), Some(arm)) = (rig.index_of(sh_name), rig.index_of(arm_name)) else {
+            continue;
+        };
+        for e in mdl.elements.iter_mut() {
+            let Some(pi) = e.streams.iter().position(|s| s.name_hash == attr::POSITION) else {
+                continue;
+            };
+            let Some(ii) = e.streams.iter().position(|s| s.name_hash == attr::BLEND_INDICES) else {
+                continue;
+            };
+            let Some(wi) = e.streams.iter().position(|s| s.name_hash == attr::BLEND_WEIGHTS) else {
+                continue;
+            };
+            let pos = e.streams[pi].data.clone();
+            let nv = e.num_vertices as usize;
+            let wc = e.streams[wi].components_per_vertex();
+            let span = (x1 - x0).max(1e-6);
+
+            for v in 0..nv {
+                if v * 3 + 3 > pos.len() {
+                    break;
+                }
+                let x = pos[v * 3].abs();
+                let t = ((x - x0) / span).clamp(0.0, 1.0);
+                if t <= 0.0 {
+                    continue;
+                }
+                // Smoothstep so the transition has no hard edge.
+                let t = t * t * (3.0 - 2.0 * t);
+
+                // Read the effective influences (weights are 3-wide, indices 4).
+                let mut slots: Vec<(usize, usize, f32)> = Vec::with_capacity(3);
+                for k in 0..wc {
+                    let ib = v * 4 + k;
+                    let wb = v * wc + k;
+                    if ib >= e.streams[ii].data.len() || wb >= e.streams[wi].data.len() {
+                        break;
+                    }
+                    let bone = e.streams[ii].data[ib] as usize;
+                    let w = e.streams[wi].data[wb];
+                    if w > 1e-6 {
+                        slots.push((k, bone, w));
+                    }
+                }
+                let Some(sh_slot) = slots.iter().position(|(_, b, _)| *b == sh) else {
+                    continue;
+                };
+                let (sh_k, _, sh_w) = slots[sh_slot];
+                let move_w = sh_w * t;
+                if move_w <= 1e-6 {
+                    continue;
+                }
+
+                if let Some((k, _, w)) = slots.iter().find(|(_, b, _)| *b == arm).copied() {
+                    // Arm already influences this vertex: shift weight across.
+                    e.streams[wi].data[v * wc + sh_k] = sh_w - move_w;
+                    e.streams[wi].data[v * wc + k] = w + move_w;
+                } else if sh_w - move_w <= 1e-6 {
+                    // Full transfer and no arm slot: repurpose the shoulder slot.
+                    // Renaming a slot keeps the weight sum untouched.
+                    e.streams[ii].data[v * 4 + sh_k] = arm as f32;
+                }
+                // Otherwise there is no room to add the arm without dropping
+                // another bone's weight, which would corrupt the sum. Leave the
+                // vertex on the clavicle; the gradient still fades it out where
+                // a slot is available.
+            }
+        }
     }
 }
 

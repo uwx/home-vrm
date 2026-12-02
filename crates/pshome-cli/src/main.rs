@@ -192,7 +192,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
     let mut corpus: Option<PathBuf> = None;
     let mut name: Option<String> = None;
     let mut do_tpose = true;
-    let mut pivot = tpose::Pivot::Shoulder;
+    let mut pivot = tpose::Pivot::UpperArm;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -312,6 +312,24 @@ fn finish_export(
     }
 
     // A-pose -> T-pose, rebaking the mesh through its existing skin weights.
+    //
+    // When raising about the arm joint, first move the deltoid weights off the
+    // clavicle. Rotating the clavicle instead would "work" but lifts the arm
+    // 11 cm, because its root sits at the sternum (x 0.017 vs the joint at
+    // 0.156).
+    if do_tpose && pivot == tpose::Pivot::UpperArm {
+        let bind = Pose::compose(&sk, rig);
+        if let (Some(sh), Some(arm)) = (rig.index_of("LeftShoulder"), rig.index_of("LeftArm")) {
+            let sx = bind.bones[sh].pos[0].abs();
+            let ax = bind.bones[arm].pos[0].abs();
+            if ax > sx {
+                let x0 = sx + 0.35 * (ax - sx);
+                let x1 = ax * 1.1;
+                tpose::repaint_shoulder_weights(&mut m, rig, x0, x1);
+                println!("weights   repainted clavicle->upper arm across x {x0:.3}..{x1:.3}");
+            }
+        }
+    }
     let (final_sk, final_pose, angles) = if do_tpose {
         match tpose::to_t_pose_with(&sk, rig, pivot) {
             Some(t) => {
@@ -400,7 +418,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
     let mut name: Option<String> = None;
     let mut do_tpose = true;
     let mut head_skn_path: Option<PathBuf> = None;
-    let mut pivot = tpose::Pivot::Shoulder;
+    let mut pivot = tpose::Pivot::UpperArm;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
