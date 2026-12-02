@@ -769,9 +769,29 @@ fn serve_build(
         argv.push(s.display().to_string());
     }
     println!("build     {} item(s) -> {}", names.len(), dst.display());
-    let code = build_from_depot(&argv);
-    if format!("{code:?}") != format!("{:?}", ExitCode::SUCCESS) {
-        return Err("build failed; see the server log".into());
+    // Run the build as a child of this binary: it keeps the validated CLI path
+    // verbatim, and lets the real error reach the browser instead of a generic
+    // failure string.
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let out = std::process::Command::new(exe)
+        .arg("build")
+        .args(&argv)
+        .output()
+        .map_err(|e| format!("spawn build: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in stdout.lines() {
+        println!("  {line}");
+    }
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = stderr
+            .lines()
+            .rev()
+            .find(|l| l.starts_with("error:") || l.starts_with("cannot"))
+            .or_else(|| stderr.lines().last())
+            .unwrap_or("build failed")
+            .trim();
+        return Err(detail.trim_start_matches("error: ").to_string());
     }
     Ok(format!("/out/depot/serve/{slug}.vrm"))
 }
@@ -790,6 +810,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     let mut base = depot::DEFAULT_BASE.to_string();
     let mut head_skn_path: Option<PathBuf> = None;
     let mut manifest_path: Option<PathBuf> = None;
+    let mut refresh = false;
     let mut do_tpose = true;
     let mut pivot = tpose::Pivot::UpperArm;
 
@@ -799,6 +820,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
             "--skn" => skn_path = it.next().map(PathBuf::from),
             "--head-skn" => head_skn_path = it.next().map(PathBuf::from),
             "--manifest" => manifest_path = it.next().map(PathBuf::from),
+            "--refresh" => refresh = true,
             "--base" => {
                 if let Some(b) = it.next() {
                     base = b.clone();
@@ -863,20 +885,34 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     for n in &names {
         let dir = work.join(n);
         println!("item      {n}");
-        let explicit = index.as_ref().and_then(|i| i.get(n)).map(String::as_str);
-        let (picked, nbytes, entries) = match fetch_item(&base, n, &dir, explicit) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
+        // A previous build's extraction is reusable; only the download is skipped.
+        let cached = if refresh {
+            None
+        } else {
+            depot::find_object_dir(&dir)
         };
-        println!("  {picked}  {nbytes} bytes, {} files", entries.len());
-        let obj = match depot::find_object_dir(&dir) {
-            Some(d) => d,
+        let (obj, label) = match cached {
+            Some(obj) => {
+                println!("  cached    {}", obj.display());
+                (obj, "cache".to_string())
+            }
             None => {
-                eprintln!("error: {picked}: no OBJECT.XML in archive");
-                return ExitCode::FAILURE;
+                let explicit = index.as_ref().and_then(|i| i.get(n)).map(String::as_str);
+                let (picked, nbytes, entries) = match fetch_item(&base, n, &dir, explicit) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                println!("  {picked}  {nbytes} bytes, {} files", entries.len());
+                match depot::find_object_dir(&dir) {
+                    Some(d) => (d, picked),
+                    None => {
+                        eprintln!("error: {picked}: no OBJECT.XML in archive");
+                        return ExitCode::FAILURE;
+                    }
+                }
             }
         };
         // Load exactly the models the object declares. Globbing the archive is
@@ -884,7 +920,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         let picked_models = match declared_models(&obj) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("error: {picked}: {e}");
+                eprintln!("error: {label}: {e}");
                 return ExitCode::FAILURE;
             }
         };

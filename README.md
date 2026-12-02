@@ -576,7 +576,9 @@ models    Male01_Hair_spiky.lod1
 skeleton  head
 ```
 
-`build` does the same for several items and exports a VRM. Two details matter:
+`build` does the same for several items and exports a VRM. Extracted archives are
+reused on later builds (delete `out/depot/build/` or pass `--refresh` to force a
+re-download). Two other details matter:
 
 **Variant codes are not derivable.** A bare UUID may exist only as `T034`, so
 `--manifest out/manifest.json` is the reliable way to resolve it; without one the
