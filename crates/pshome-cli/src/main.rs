@@ -53,9 +53,12 @@ EXIT:
 fn inspect_mdl(args: &[String]) -> ExitCode {
     let mut path: Option<PathBuf> = None;
     let mut show_streams = false;
-    for a in args {
+    let mut weights_bone: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
             "--streams" => show_streams = true,
+            "--weights" => weights_bone = it.next().cloned(),
             "-h" | "--help" => usage(),
             s if s.starts_with('-') => {
                 eprintln!("unknown flag {s}");
@@ -93,6 +96,12 @@ fn inspect_mdl(args: &[String]) -> ExitCode {
     println!("content   {} elements, {} materials, {} verts, {} tris",
         m.elements.len(), m.materials.len(), verts, tris);
     println!("bound     [{:+.3}, {:+.3}, {:+.3}, {:+.3}]", m.bound[0], m.bound[1], m.bound[2], m.bound[3]);
+
+    if let Some(bone) = weights_bone {
+        if dump_bone_weights(&m, &bone).is_err() {
+            return ExitCode::FAILURE;
+        }
+    }
 
     for (i, e) in m.elements.iter().enumerate() {
         println!(
@@ -337,17 +346,8 @@ fn finish_export(
     // 11 cm, because its root sits at the sternum (x 0.017 vs the joint at
     // 0.156).
     if do_tpose && pivot == tpose::Pivot::UpperArm {
-        let bind = Pose::compose(&sk, rig);
-        if let (Some(sh), Some(arm)) = (rig.index_of("LeftShoulder"), rig.index_of("LeftArm")) {
-            let sx = bind.bones[sh].pos[0].abs();
-            let ax = bind.bones[arm].pos[0].abs();
-            if ax > sx {
-                let x0 = sx + 0.35 * (ax - sx);
-                let x1 = ax * 1.1;
-                tpose::repaint_shoulder_weights(&mut m, rig, x0, x1);
-                println!("weights   repainted clavicle->upper arm across x {x0:.3}..{x1:.3}");
-            }
-        }
+        let n = tpose::repair_arm_weights(&mut m, rig);
+        println!("weights   moved the deltoid off the clavicle on {n} vertices");
     }
     let (final_sk, final_pose, angles) = if do_tpose {
         match tpose::to_t_pose_with(&sk, rig, pivot) {
@@ -1221,6 +1221,89 @@ fn declared_models(obj: &Path) -> Result<Vec<PathBuf>, String> {
     picked.sort();
     picked.dedup();
     Ok(picked)
+}
+
+/// Print which vertices a bone influences, where they sit and what else moves
+/// them. Used to decide whether a shoulder band is sleeve or chest.
+fn dump_bone_weights(m: &mdl::Mdl, name: &str) -> Result<(), ()> {
+    let Some(rig) = Rig::for_avatar_id(m.skeleton_id) else {
+        eprintln!("unknown skeleton 0x{:08X}", m.skeleton_id);
+        return Err(());
+    };
+    let Some(target) = rig.index_of(name) else {
+        eprintln!("no bone {name:?} in this rig");
+        return Err(());
+    };
+    let mut count = 0usize;
+    let mut wsum = 0f64;
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    let mut co: std::collections::BTreeMap<String, f64> = Default::default();
+    for e in &m.elements {
+        let (Some(pos), Some(ji), Some(wi)) = (
+            e.stream(mdl::attr::POSITION),
+            e.stream(mdl::attr::BLEND_INDICES),
+            e.stream(mdl::attr::BLEND_WEIGHTS),
+        ) else {
+            continue;
+        };
+        let wc = wi.components_per_vertex();
+        for v in 0..e.num_vertices as usize {
+            if v * 3 + 3 > pos.data.len() {
+                break;
+            }
+            let mut hit = 0f32;
+            let mut others: Vec<(usize, f32)> = Vec::new();
+            for k in 0..wc.min(4) {
+                let (ib, wb) = (v * 4 + k, v * wc + k);
+                if ib >= ji.data.len() || wb >= wi.data.len() {
+                    break;
+                }
+                let bone = ji.data[ib] as usize;
+                let w = wi.data[wb];
+                if w <= 1e-5 {
+                    continue;
+                }
+                if bone == target {
+                    hit = w;
+                } else {
+                    others.push((bone, w));
+                }
+            }
+            if hit <= 1e-5 {
+                continue;
+            }
+            count += 1;
+            wsum += hit as f64;
+            for d in 0..3 {
+                let p = pos.data[v * 3 + d];
+                lo[d] = lo[d].min(p);
+                hi[d] = hi[d].max(p);
+            }
+            for (bone, w) in others {
+                *co.entry(rig.name(bone).to_string()).or_insert(0.0) += w as f64;
+            }
+        }
+    }
+    if count == 0 {
+        println!("weights   {name}: no influenced vertices");
+        return Ok(());
+    }
+    println!("weights   {name} (index {target})");
+    println!("  verts   {count}  weight sum {wsum:.2}");
+    println!(
+        "  x {:.3}..{:.3}   y {:.3}..{:.3}   z {:.3}..{:.3}",
+        lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]
+    );
+    let mut top: Vec<_> = co.into_iter().collect();
+    top.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let joiner: Vec<String> = top
+        .iter()
+        .take(6)
+        .map(|(n, w)| format!("{n} {w:.1}"))
+        .collect();
+    println!("  with    {}", joiner.join(", "));
+    Ok(())
 }
 
 /// Fetch one item archive from the depot, unpack it and report its contents.

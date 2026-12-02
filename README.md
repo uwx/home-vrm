@@ -433,35 +433,41 @@ VRM's T-pose is **mandatory** (`tpose.md`: "VRM models must follow…"), and it
 requires raising "only the upper arm bones directly to the side". PS Home ships
 an A-pose (~55°), so a rebake is unavoidable — and the geometry fights it.
 
-Measured on the hostess bodysuit:
+Measured on the female skeleton suit (1,566 verts), by influence:
 
-* The deltoid is weighted to `LeftShoulder` (76 of 144 verts in the shoulder
-  band) and to `LeftArmTwistHelper1/2` (44) — and the helpers are children of
-  `LeftShoulder`, not `LeftArm`.
-* Those vertices sit at **x 0.082–0.173, while the arm joint is at x 0.156** —
-  i.e. mostly *inboard* of the joint.
+| bone | verts | x range | shares weight with |
+|---|---|---|---|
+| `LeftShoulder` | 238 | 0.015–0.222 | `Spine3` 112.9 |
+| `LeftArm` | 41 | 0.257–0.376 | `LeftForeArm` 12.3 |
+| `LeftArmTwistHelper1` | 55 | 0.152–0.346 | `LeftArm` 12.5, `LeftShoulder` 11.7 |
+| `LeftArmTwistHelper2` | 88 | 0.102–0.270 | `LeftShoulder` 38.8 |
 
-So rotating about the joint folds the mesh, and rotating about the clavicle
-carries the whole shoulder mass but lifts the arm, because the clavicle root is
-at the sternum (x 0.017). Three variants, all accepted by UniVRM as humanoids:
+The arm joint is at x 0.156. So the upper arm proper owns only a third of the
+geometry that visibly belongs to it; the rest is on the clavicle and on two twist
+helpers that are **siblings of `LeftArm`**, not descendants. Rotating the arm
+leaves them behind (crease); rotating the clavicle carries them but also rotates
+the chest the clavicle owns (torso distortion), and lifts the arm to chin height
+because the clavicle root is at the sternum.
+
+The fix is weights, not pivot:
+
+1. Retarget the twist-helper influences to `LeftArm`. They sit at the same bind
+   transform, so bind geometry cannot change; only posing does.
+2. For each vertex that is already partly on the arm, move that same fraction of
+   its clavicle weight across. Pure-clavicle vertices — the chest — are untouched.
+
+That changes 168 vertices and conserves weight exactly per vertex. With the arm
+pivot, the shoulder is now continuous and the torso is unchanged:
 
 | mode | `leftUpperArm` | mesh | spec |
 |---|---|---|---|
-| `--tpose-pivot upperarm` (default) | y 1.478, x 0.156 — correct | deltoid folds | T-pose |
-| `--tpose-pivot shoulder` | y **1.590** (chin height), x 0.092 | smooth | not a T-pose |
+| `--tpose-pivot upperarm` (default) | y 1.478, x 0.156 — correct | smooth | T-pose |
+| `--tpose-pivot shoulder` | y **1.590** (chin height), x 0.092 | torso distortion | not a T-pose |
 | `--no-tpose` | bind pose | pristine | deviates |
 
-`upperarm` is the default: a wrong arm height permanently distorts the avatar's
-proportions and breaks the spec, whereas a folded deltoid is cosmetic and can be
-weight-painted in Blender. `--no-tpose` is worth knowing about because UniVRM
-still reports `avatar_is_human: true` with zero validation errors for the A-pose
-file — it is a valid humanoid, just not a T-posed one.
-
-The exporter also repaints the deltoid: weight moves from the clavicle and the
-twist helpers onto `LeftArm` across a lateral gradient, so the sleeve follows the
-arm instead of staying behind. That recovered only 29 of 144 vertices — the rest
-have no spare influence slot, and corrupting their weight sums would be worse
-than leaving them.
+Unity reports `avatar_is_human: true`, 0 validation errors and 52 bones for both
+the repaired upper-arm file and the A-pose one — the A-pose is a valid humanoid,
+just not a T-posed one.
 
 ### The rotation reference
 
@@ -643,8 +649,8 @@ a build re-runs once it finishes. The button remains for a manual retry.
 **T-pose pivot is switchable.** The `T-pose pivot` selector sends `pivot:
 "upperarm" | "shoulder"` with the build and the server forwards it as
 `--tpose-pivot`. Changing it rebuilds immediately. `upperarm` (default) keeps the
-arm height correct and folds the deltoid; `shoulder` leaves the mesh clean but
-raises the arms about 11 cm, which the preview makes obvious.
+arm height correct and, after the weight repair, a clean shoulder; `shoulder`
+raises the arms to chin height and distorts the torso — it is kept for comparison.
 
 **Names and previews come from psho.me.** The catalogue's `<tags>` only covers
 97% of clothing and leaves the rest showing internal filenames. `manifest
@@ -699,5 +705,5 @@ repository; meshes and textures are fetched at build time and never redistribute
    on first run, so `serve` needs no arguments and no local files.
 2. **Body requirement**: refuse to export a torso with no body mesh, which is
    valid but renders an invisible avatar.
-3. Weight repair for the shoulder band (76 of 144 vertices sit on clavicle
-   influences) if the deltoid fold ever becomes objectionable.
+3. Optional: fold the shoulder pivot out of the UI now that weight repair makes
+   the upper-arm pivot clean; it survives only as an A/B comparison.
