@@ -135,6 +135,69 @@ pub fn quat_pos_to_mat4(q: [f32; 4], t: [f32; 3]) -> [[f32; 4]; 4] {
     ]
 }
 
+/// Column-major matrix product `a * b`.
+pub fn mat4_mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut out = [[0f32; 4]; 4];
+    for c in 0..4 {
+        for r in 0..4 {
+            let mut s = 0.0;
+            for k in 0..4 {
+                s += a[k][r] * b[c][k];
+            }
+            out[c][r] = s;
+        }
+    }
+    out
+}
+
+/// Inverse of an affine matrix `[R | t]` with orthonormal `R`:
+/// `[R^T | -R^T t]`.
+pub fn mat4_inverse_affine(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    // Transpose the rotation part.
+    let r = [
+        [m[0][0], m[1][0], m[2][0]],
+        [m[0][1], m[1][1], m[2][1]],
+        [m[0][2], m[1][2], m[2][2]],
+    ];
+    let t = [m[3][0], m[3][1], m[3][2]];
+    let it = [
+        -(r[0][0] * t[0] + r[0][1] * t[1] + r[0][2] * t[2]),
+        -(r[1][0] * t[0] + r[1][1] * t[1] + r[1][2] * t[2]),
+        -(r[2][0] * t[0] + r[2][1] * t[1] + r[2][2] * t[2]),
+    ];
+    [
+        [r[0][0], r[0][1], r[0][2], 0.0],
+        [r[1][0], r[1][1], r[1][2], 0.0],
+        [r[2][0], r[2][1], r[2][2], 0.0],
+        [it[0], it[1], it[2], 1.0],
+    ]
+}
+
+/// Transform a point by an affine matrix (w = 1).
+pub fn mat4_transform_point(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+        m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+        m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+    ]
+}
+
+/// Transform a direction by an affine matrix (w = 0, ignores translation).
+pub fn mat4_transform_dir(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2],
+        m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2],
+        m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2],
+    ]
+}
+
+impl Pose {
+    /// World matrix for bone `i`.
+    pub fn world_matrix(&self, i: usize) -> [[f32; 4]; 4] {
+        quat_pos_to_mat4(self.bones[i].rot, self.bones[i].pos)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,16 +9,17 @@ already exists elsewhere.
 
 ## Status
 
-**M0, M1 and M1b complete.** A full avatar outfit — skeleton, skinned mesh,
-materials and textures — exports to a 1.14 MB GLB that loads in a standard glTF
-viewer. The VRM extension remains.
+**M0, M1, M1b and M2 complete.** A full avatar outfit — skeleton, skinned mesh,
+materials, textures, VRM humanoid map and a T-pose — exports to a **1.14 MB
+`.vrm`** that declares `VRMC_vrm` 1.0.
 
 | Milestone | Scope | State |
 |---|---|---|
 | M0 | SKN skeleton → rig + bind pose | done |
 | M1 | MDL → glTF geometry + skin | done |
 | M1b | DDS/DXT → PNG, materials + textures in GLB | done |
-| M2 | VRM 1.0 writer + humanoid map + A-pose→T-pose | not started |
+| M2 | VRM 1.0 extension + humanoid map + A-pose→T-pose | done |
+| M2b | MToon materials (currently plain glTF PBR) | not started |
 | M3 | Catalogue manifest (14,340 objects, 9,876 clothing) | not started |
 | M4 | Webapp (three.js preview, slot UI) | not started |
 | M5 | QA | not started |
@@ -145,6 +146,58 @@ contains only a hair shell — the head geometry belongs to the separate
 `HeadSkeleton` aux rig. That is expected, not a UV fault; the collar and tie
 orientation confirm V is not flipped.
 
+## VRM 1.0
+
+`pshome-cli vrm` emits `VRMC_vrm` 1.0 with **52 of 55** humanoid bones mapped
+(the rig has no `leftEye`, `rightEye` or `jaw`), and all 15 required bones
+present.
+
+Field names and enums were read from the published schemas in
+`vrm-c/vrm-specification`, not from memory. Two traps worth recording:
+
+* the thumb chain starts at **`ThumbMetacarpal`**, not `Proximal`;
+* the little finger is **`Little`**, not `Pinky`.
+
+A wrong bone name produces a file that loads but silently fails to pose, which is
+the worst failure mode for a VRM, so `vrm.rs` asserts the vocabulary.
+
+Meta defaults are deliberately restrictive — `avatarPermission: onlyAuthor`,
+`modification: prohibited`, `allowRedistribution: false` — because the geometry
+and textures are Sony's. Only `name`, `authors` and `licenseUrl` are required by
+the schema, so these are choices, not constraints.
+
+### A-pose to T-pose
+
+PS Home ships an A-pose (~56°) and VRM requires a T-pose. The arm is a rigid
+subtree, so only the upper arm's *local* rotation changes:
+
+```text
+q_local_new = q_parent⁻¹ ⊗ R ⊗ q_parent ⊗ q_local
+```
+
+where `R` is the world-space shortest-arc rotation taking the arm direction to
+±X. Vertices are then rebaked with linear blend skinning through the weights the
+model already carries. Measured result: hands land at exactly shoulder height,
+symmetric to within 1 mm, `dx = 0.562`.
+
+**A bug this caught:** using the *composed* pose's rotation as `q_local`
+double-applies the parent, because `Pose::compose` already returns world-space
+rotations. The symptom was the opposite of intent — the left arm sank further and
+the right arm flipped upward — which is exactly the kind of thing a coordinate
+assertion catches and a visual glance might not.
+
+### Known quality limitation: shoulder deformation
+
+Raising the arms tears the shoulder region. This is **inherited from the source
+weights**, not a rebake bug: on the hostess outfit the sleeve is dominated by
+`Spine3` (246 verts) and `LeftShoulder` (101), while `LeftArm` owns only 24
+vertices. Only 41% of vertices have more than one influence. PS Home avatars were
+authored for a distant third-person camera, so the weighting is coarse.
+
+Mitigations, in order of effort: accept it; repair weights in Blender; or use
+`--no-tpose` and retarget in the target application. `--no-tpose` is provided
+because a clean A-pose bind is sometimes preferable to a torn T-pose.
+
 ## Usage
 
 ```sh
@@ -155,6 +208,9 @@ cargo run -- skn path/to/FILE.SKN                   # gender inferred from id
 cargo run -- skn path/to/FILE.SKN --all             # every bone
 cargo run -- mdl path/to/FILE.MDL --streams         # model summary
 cargo run -- mdl path/to/FILE.MDL --skn FILE.SKN -o out.glb   # skinned GLB
+cargo run -- dds path/to/FILE.DDS -o out.png        # texture decode
+cargo run -- vrm path/to/FILE.MDL --skn FILE.SKN -o out.vrm \
+             --corpus USRDIR --name "Casino Hostess"          # VRM 1.0
 ```
 
 Exit codes: `0` valid, `1` decode/id/proportion failure, `2` usage error.
@@ -162,8 +218,8 @@ Exit codes: `0` valid, `1` decode/id/proportion failure, `2` usage error.
 ## Layout
 
 ```
-crates/pshome-format/   SK08 decode, HM/MR04 decode, rig tables, pose, GLB writer
-crates/pshome-cli/      skeleton/model inspection and GLB export
+crates/pshome-format/   SK08, HM/MR04, DDS, PNG, rig, pose, T-pose, VRM, GLB
+crates/pshome-cli/      skeleton/model/texture inspection, GLB and VRM export
 ```
 
 `pshome-format` has no dependencies and no rendering code. The exporter must stay
@@ -174,9 +230,11 @@ the source mesh.
 
 ## Next
 
-1. DDS/DXT1/DXT5 → RGBA; resolve `MDL.materials[].textures[]` filenames against
-   `RESOURCES.XML`; emit embedded PNG/JPEG textures with a glTF material.
-2. A-pose → T-pose arm rotation for the VRM rest pose.
-3. VRM 1.0 extension with the humanoid map in `rig::VRM_HUMANOID` (finger bone
-   identifiers still need confirming against the spec).
-4. Catalogue manifest from `OBJECTCATALOGUES` + `OBJECTS-MAPPED/ARCHIVE`.
+1. **MToon materials** (`VRMC_materials_mtoon`) so the outfit reads correctly in
+   VRM viewers instead of flat PBR.
+2. **Catalogue manifest** from `OBJECTCATALOGUES` + `OBJECTS-MAPPED/ARCHIVE`, with
+   the 14 clothing slots and the multi-slot conflict rules.
+3. **Outfit assembly**: merge several item MDLs (torso + legs + feet + hands +
+   hair) into one skinned mesh, resolving per-slot coverage.
+4. Optional: weight repair for the shoulder region, or per-item weight blending
+   targeted at the arm chain.

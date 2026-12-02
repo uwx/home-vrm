@@ -11,6 +11,7 @@
 
 use pshome_format::mdl;
 use pshome_format::pose::Pose;
+use pshome_format::tpose;
 use pshome_format::rig::{Gender, Rig};
 use pshome_format::skn;
 
@@ -183,6 +184,98 @@ fn glb_embeds_textures() {
         bin.windows(8).any(|w| w == b"\x89PNG\r\n\x1a\n"),
         "expected an embedded PNG signature in the BIN chunk"
     );
+}
+
+#[test]
+fn tpose_raises_hands_to_shoulder_height() {
+    let Some(root) = corpus() else { return };
+    let mb = std::fs::read(root.join(AVATAR_MDL)).unwrap();
+    let sb = std::fs::read(root.join(AVATAR_SKN)).unwrap();
+    let m = mdl::parse(&mb).unwrap();
+    let rig = pshome_format::rig::Rig::for_avatar_id(m.skeleton_id).unwrap();
+    let sk = skn::parse_with_rig(&sb, rig).unwrap();
+
+    let t = tpose::to_t_pose(&sk, rig).expect("t-pose");
+    // The A-pose hangs ~56 deg below horizontal; raising must be a real rotation.
+    assert!(
+        (t.left_angle_deg - 56.0).abs() < 2.0,
+        "left arm raised {} deg",
+        t.left_angle_deg
+    );
+    assert!((t.right_angle_deg - t.left_angle_deg).abs() < 0.5);
+
+    let hand_l = t.pose.bones[rig.index_of("LeftHand").unwrap()].pos;
+    let arm_l = t.pose.bones[rig.index_of("LeftArm").unwrap()].pos;
+    let hand_r = t.pose.bones[rig.index_of("RightHand").unwrap()].pos;
+    let arm_r = t.pose.bones[rig.index_of("RightArm").unwrap()].pos;
+
+    // Horizontal: hand at shoulder height, outboard of the shoulder joint.
+    assert!((hand_l[1] - arm_l[1]).abs() < 1e-3, "left hand y {} vs {}", hand_l[1], arm_l[1]);
+    assert!((hand_r[1] - arm_r[1]).abs() < 1e-3, "right hand y {} vs {}", hand_r[1], arm_r[1]);
+    assert!(hand_l[0] > arm_l[0] + 0.3, "left hand x {}", hand_l[0]);
+    assert!(hand_r[0] < arm_r[0] - 0.3, "right hand x {}", hand_r[0]);
+    // Mirror to within a millimetre.
+    assert!((hand_l[0] + hand_r[0]).abs() < 1e-3, "asymmetric: {} {}", hand_l[0], hand_r[0]);
+}
+
+#[test]
+fn rebake_moves_arm_vertices_and_leaves_legs_alone() {
+    let Some(root) = corpus() else { return };
+    let mb = std::fs::read(root.join(AVATAR_MDL)).unwrap();
+    let sb = std::fs::read(root.join(AVATAR_SKN)).unwrap();
+    let m = mdl::parse(&mb).unwrap();
+    let rig = pshome_format::rig::Rig::for_avatar_id(m.skeleton_id).unwrap();
+    let sk = skn::parse_with_rig(&sb, rig).unwrap();
+    let t = tpose::to_t_pose(&sk, rig).unwrap();
+
+    let before = mdl::parse(&mb).unwrap();
+    let after = t.rebake_mdl(&before);
+
+    // Total vertices must be identical; only positions may change.
+    let v0: u64 = before.elements.iter().map(|e| e.num_vertices as u64).sum();
+    let v1: u64 = after.elements.iter().map(|e| e.num_vertices as u64).sum();
+    assert_eq!(v0, v1);
+
+    let pos = |mdl: &mdl::Mdl, e: usize| {
+        mdl.elements[e].stream(mdl::attr::POSITION).unwrap().data.clone()
+    };
+    let mut moved = 0usize;
+    let mut still = 0usize;
+    for e in 0..before.elements.len() {
+        let a = pos(&before, e);
+        let b = pos(&after, e);
+        for (x, y) in a.chunks_exact(3).zip(b.chunks_exact(3)) {
+            if (x[0] - y[0]).abs() + (x[1] - y[1]).abs() + (x[2] - y[2]).abs() > 1e-4 {
+                moved += 1;
+            } else {
+                still += 1;
+            }
+        }
+    }
+    assert!(moved > 0, "rebake moved no vertices");
+    assert!(still > 0, "rebake moved every vertex; legs should be untouched");
+}
+
+#[test]
+fn vrm_build_declares_extension_and_required_bones() {
+    let Some(root) = corpus() else { return };
+    let mb = std::fs::read(root.join(AVATAR_MDL)).unwrap();
+    let sb = std::fs::read(root.join(AVATAR_SKN)).unwrap();
+    let m = mdl::parse(&mb).unwrap();
+    let rig = pshome_format::rig::Rig::for_avatar_id(m.skeleton_id).unwrap();
+    let sk = skn::parse_with_rig(&sb, rig).unwrap();
+
+    assert!(pshome_format::vrm::missing_required(rig).is_empty());
+    let ext = pshome_format::vrm::extension_json(rig, &pshome_format::vrm::Meta::default());
+    let glb = pshome_format::gltf::build_full(&m, Some((&sk, rig, &pshome_format::Pose::compose(&sk, rig))), None, Some(&ext));
+
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+    assert!(json.contains(r#""extensionsUsed":["VRMC_vrm"]"#));
+    assert!(json.contains(r#""extensions":{"VRMC_vrm":{"specVersion":"1.0""#));
+    for bone in pshome_format::vrm::REQUIRED {
+        assert!(json.contains(&format!(r#""{bone}":{{"node":"#)), "missing {bone}");
+    }
 }
 
 #[test]

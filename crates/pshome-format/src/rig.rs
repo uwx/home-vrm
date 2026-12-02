@@ -177,42 +177,16 @@ impl Rig {
     }
 }
 
-/// VRM 1.0 humanoid bone -> PS Home bone.
+/// Bones the rig has but the VRM humanoid map does not use, kept here as
+/// documentation for readers of the rig tables. The authoritative humanoid
+/// mapping lives in [`crate::vrm::HUMANOID_MAP`].
 ///
-/// Restricted to bones whose VRM names are unambiguous. Finger joints are
-/// deliberately omitted: the exact `VRMC_vrm` 1.0 finger identifiers
-/// (`*Proximal` / `*Intermediate` / `*Distal` / `*Metacarpal`) must be confirmed
-/// against the spec before being written into an export, and a wrong string
-/// produces a silently unposed avatar.
-pub const VRM_HUMANOID: &[(&str, &str)] = &[
-    ("hips", "Hips"),
-    ("spine", "Spine"),
-    ("chest", "Spine2"),
-    ("upperChest", "Spine3"),
-    ("neck", "Neck1"),
-    ("head", "Head"),
-    ("leftShoulder", "LeftShoulder"),
-    ("leftUpperArm", "LeftArm"),
-    ("leftLowerArm", "LeftForeArm"),
-    ("leftHand", "LeftHand"),
-    ("rightShoulder", "RightShoulder"),
-    ("rightUpperArm", "RightArm"),
-    ("rightLowerArm", "RightForeArm"),
-    ("rightHand", "RightHand"),
-    ("leftUpperLeg", "LeftUpLeg"),
-    ("leftLowerLeg", "LeftLeg"),
-    ("leftFoot", "LeftFoot"),
-    ("leftToes", "LeftToes"),
-    ("rightUpperLeg", "RightUpLeg"),
-    ("rightLowerLeg", "RightLeg"),
-    ("rightFoot", "RightFoot"),
-    ("rightToes", "RightToes"),
-];
-
-/// Bones present in the rig but intentionally not part of the VRM humanoid map:
-/// `Spine1` (the rig has four spine joints, VRM three) and `Neck` (VRM's `neck`
-/// is bound to `Neck1`, the immediate parent of `Head`).
-pub const UNMAPPED_BY_DESIGN: &[&str] = &["Spine1", "Neck", "Pelvis", "PelvisRoot", "HeadNull"];
+/// * `Spine1` — the rig has four spine joints (`Spine`..`Spine3`); VRM has
+///   `hips`/`spine`/`chest`/`upperChest`, so one is spare.
+/// * `Neck` — VRM's `neck` is bound to `Neck1`, the immediate parent of `Head`.
+/// * `Pelvis`, `PelvisRoot`, `HeadNull` — structural.
+/// * `*TwistHelper*`, `*Null` — deformation helpers.
+pub const UNUSED_BY_VRM: &[&str] = &["Spine1", "Neck", "Pelvis", "PelvisRoot", "HeadNull"];
 
 #[cfg(test)]
 mod tests {
@@ -225,30 +199,11 @@ mod tests {
     }
 
     #[test]
-    fn every_humanoid_bone_exists_in_both_rigs() {
+    fn unused_bones_exist_in_both_rigs() {
         for rig in [&FEMALE, &MALE] {
-            for (vrm, ph) in VRM_HUMANOID {
-                assert!(rig.index_of(ph).is_some(), "{:?} rig missing {ph} for {vrm}", rig.gender);
+            for b in UNUSED_BY_VRM {
+                assert!(rig.index_of(b).is_some(), "{:?} missing {b}", rig.gender);
             }
-        }
-    }
-
-    #[test]
-    fn humanoid_map_is_consistent_across_genders() {
-        for (vrm, ph) in VRM_HUMANOID {
-            let f = FEMALE.index_of(ph).unwrap();
-            let m = MALE.index_of(ph).unwrap();
-            let fp = FEMALE.parent(f).map(|i| FEMALE.name(i));
-            let mp = MALE.parent(m).map(|i| MALE.name(i));
-            assert_eq!(fp, mp, "{vrm} ({ph}) has a different parent across genders");
-        }
-    }
-
-    #[test]
-    fn vrm_names_are_unique() {
-        let mut seen = std::collections::HashSet::new();
-        for (vrm, _) in VRM_HUMANOID {
-            assert!(seen.insert(*vrm), "duplicate VRM bone {vrm}");
         }
     }
 }

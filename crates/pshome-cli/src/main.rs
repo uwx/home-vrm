@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pshome_format::{dds, gltf, mdl, png};
+use pshome_format::{dds, gltf, mdl, png, tpose, vrm};
 use pshome_format::pose::Pose;
-use pshome_format::rig::{Gender, Rig, AVATAR_IDS, VRM_HUMANOID};
+use pshome_format::rig::{Gender, Rig, AVATAR_IDS};
 use pshome_format::skn;
 
 fn usage() -> ! {
@@ -177,6 +177,169 @@ fn detect_corpus_root(start: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
+/// Decode a DDS named by an MDL texture path, relative to the corpus root.
+fn resolve_texture(root: &std::path::Path, name: &str) -> Option<Vec<u8>> {
+    let rel = name.trim_start_matches(['\\', '/']).replace('\\', "/");
+    let bytes = std::fs::read(root.join(&rel)).ok()?;
+    let img = dds::parse(&bytes).ok()?;
+    Some(png::encode_rgba(img.width, img.height, &img.rgba))
+}
+
+fn export_vrm(args: &[String]) -> ExitCode {
+    let mut mdl_path: Option<PathBuf> = None;
+    let mut skn_path: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut corpus: Option<PathBuf> = None;
+    let mut name: Option<String> = None;
+    let mut do_tpose = true;
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--skn" => skn_path = it.next().map(PathBuf::from),
+            "--corpus" => corpus = it.next().map(PathBuf::from),
+            "--name" => name = it.next().cloned(),
+            "--no-tpose" => do_tpose = false,
+            "-o" | "--out" => out = it.next().map(PathBuf::from),
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            s => mdl_path = Some(PathBuf::from(s)),
+        }
+    }
+    let (Some(mdl_path), Some(skn_path), Some(out)) = (mdl_path, skn_path, out) else {
+        eprintln!(
+            "usage: pshome-cli vrm <file.mdl> --skn <file.skn> -o <out.vrm> [--corpus DIR] [--name S] [--no-tpose]"
+        );
+        return ExitCode::from(2);
+    };
+
+    let mdl_bytes = match std::fs::read(&mdl_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", mdl_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut m = match mdl::parse(&mdl_bytes) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let skn_bytes = match std::fs::read(&skn_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", skn_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let rig: &'static Rig = match skn::header_id(&skn_bytes).ok().and_then(Rig::for_avatar_id) {
+        Some(r) => r,
+        None => {
+            eprintln!("error: {} is not a standard avatar skeleton", skn_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    if rig.avatar_id != m.skeleton_id {
+        eprintln!(
+            "error: model expects skeleton 0x{:08X} but the file is 0x{:08X}",
+            m.skeleton_id, rig.avatar_id
+        );
+        return ExitCode::FAILURE;
+    }
+    let sk = match skn::parse_with_rig(&skn_bytes, rig) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let missing = vrm::missing_required(rig);
+    if !missing.is_empty() {
+        eprintln!("error: rig is missing required VRM bones: {missing:?}");
+        return ExitCode::FAILURE;
+    }
+
+    // A-pose -> T-pose, rebaking the mesh through its existing skin weights.
+    let (final_sk, final_pose, angles) = if do_tpose {
+        match tpose::to_t_pose(&sk, rig) {
+            Some(t) => {
+                let angles = (t.left_angle_deg, t.right_angle_deg);
+                m = t.rebake_mdl(&m);
+                (t.skeleton, t.pose, angles)
+            }
+            None => {
+                eprintln!("error: could not compute a T-pose for this rig");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        (sk.clone(), Pose::compose(&sk, rig), (0.0, 0.0))
+    };
+
+    let root = corpus.or_else(|| mdl_path.parent().and_then(detect_corpus_root));
+    let hit = std::cell::Cell::new(0usize);
+    let miss = std::cell::Cell::new(0usize);
+    let resolve = |n: &str| -> Option<Vec<u8>> {
+        let r = resolve_texture(root.as_ref()?, n);
+        if r.is_some() {
+            hit.set(hit.get() + 1);
+        } else {
+            miss.set(miss.get() + 1);
+        }
+        r
+    };
+    let resolver: Option<gltf::TextureResolver> = if root.is_some() {
+        Some(&resolve as &dyn Fn(&str) -> Option<Vec<u8>>)
+    } else {
+        None
+    };
+
+    let mut meta = vrm::Meta::default();
+    meta.name = name.unwrap_or_else(|| {
+        mdl_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| meta.name.clone())
+    });
+    let ext = vrm::extension_json(rig, &meta);
+
+    let glb = gltf::build_full(&m, Some((&final_sk, rig, &final_pose)), resolver, Some(&ext));
+    if let Err(e) = std::fs::write(&out, &glb) {
+        eprintln!("cannot write {}: {e}", out.display());
+        return ExitCode::FAILURE;
+    }
+
+    let bones = vrm::human_bones(rig).len();
+    println!("wrote     {} ({} bytes)", out.display(), glb.len());
+    println!(
+        "vrm       VRMC_vrm 1.0, {bones} humanoid bones mapped, name {:?}",
+        meta.name
+    );
+    println!(
+        "pose      arms raised {:.1} deg / {:.1} deg (A-pose -> T-pose{})",
+        angles.0,
+        angles.1,
+        if do_tpose { "" } else { ", disabled" }
+    );
+    match root {
+        Some(r) => println!(
+            "textures  {} resolved, {} missing (corpus {})",
+            hit.get(),
+            miss.get(),
+            r.display()
+        ),
+        None => println!("textures  none (no corpus root found; pass --corpus)"),
+    }
+    ExitCode::SUCCESS
+}
+
 fn export_glb(args: &[String]) -> ExitCode {
     let mut mdl_path: Option<PathBuf> = None;
     let mut skn_path: Option<PathBuf> = None;
@@ -327,6 +490,9 @@ fn main() -> ExitCode {
         }
         if args[0] == "dds" {
             return inspect_dds(&args[1..]);
+        }
+        if args[0] == "vrm" {
+            return export_vrm(&args[1..]);
         }
         eprintln!("unknown subcommand {:?}\n", args[0]);
         usage();
@@ -488,11 +654,11 @@ fn main() -> ExitCode {
         }
     } else {
         println!("\n  VRM humanoid mapping");
-        for (vrm, ph) in VRM_HUMANOID {
+        for &(vrm_name, ph) in vrm::HUMANOID_MAP {
             let i = rig.index_of(ph).expect("humanoid bone present");
             let q = pose.bones[i].pos;
             println!(
-                "  {vrm:<15} <- {ph:<16} {:+.3}  {:+.3}  {:+.3}",
+                "  {vrm_name:<24} <- {ph:<16} {:+.3}  {:+.3}  {:+.3}",
                 q[0], q[1], q[2]
             );
         }

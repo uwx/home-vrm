@@ -11,8 +11,10 @@ pub mod png;
 pub mod pose;
 pub mod rig;
 pub mod skn;
+pub mod tpose;
+pub mod vrm;
 
 pub use mdl::{Element, Material, Mdl, MdlError, Stream};
 pub use pose::{BoneWorld, Pose};
-pub use rig::{Gender, Rig, RigBone, VRM_HUMANOID};
+pub use rig::{Gender, Rig, RigBone};
 pub use skn::{BoneXform, Skeleton, SknError};

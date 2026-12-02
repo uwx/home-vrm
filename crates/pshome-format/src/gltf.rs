@@ -237,6 +237,19 @@ pub fn build_with(
     skel: Option<(&Skeleton, &Rig, &Pose)>,
     resolve: Option<TextureResolver<'_>>,
 ) -> Vec<u8> {
+    build_full(mdl, skel, resolve, None)
+}
+
+/// Build a GLB with an optional `VRMC_vrm` extension object.
+///
+/// `vrm` is the serialised value of `extensions.VRMC_vrm`; when present the
+/// document also declares `extensionsUsed`.
+pub fn build_full(
+    mdl: &Mdl,
+    skel: Option<(&Skeleton, &Rig, &Pose)>,
+    resolve: Option<TextureResolver<'_>>,
+    vrm: Option<&str>,
+) -> Vec<u8> {
     let mut b = Builder::new();
     let mut prims: Vec<String> = Vec::new();
 
@@ -487,6 +500,16 @@ pub fn build_with(
         json.push_str(&format!(r#""skins":[{s}],"#));
     }
     json.push_str(&format!(r#""buffers":[{{"byteLength":{}}}]}}"#, bin.len()));
+
+    // Splice the extension in before the closing brace so `extensionsUsed` and
+    // `extensions` land at the document root.
+    if let Some(vrm) = vrm {
+        let tail = json.pop(); // '}'
+        debug_assert_eq!(tail, Some('}'));
+        json.push_str(&format!(
+            r#","extensionsUsed":["VRMC_vrm"],"extensions":{{"VRMC_vrm":{vrm}}}}}"#
+        ));
+    }
 
     let mut json_bytes = json.into_bytes();
     while json_bytes.len() % 4 != 0 {
