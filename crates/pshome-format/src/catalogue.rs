@@ -234,6 +234,12 @@ impl Catalogue {
     /// Serialise a manifest. Items are emitted one per line so the file stays
     /// diffable and streamable in a browser.
     pub fn to_json(&self) -> String {
+        self.to_json_with(None)
+    }
+
+    /// As [`to_json`](Self::to_json), adding depot archive paths per item when a
+    /// zip index is supplied.
+    pub fn to_json_with(&self, zips: Option<&ZipIndex>) -> String {
         let mut s = String::with_capacity(self.items.len() * 160);
         s.push_str("{\n");
         s.push_str(&format!("  \"count\": {},\n", self.items.len()));
@@ -241,6 +247,11 @@ impl Catalogue {
             "  \"clothing\": {},\n",
             self.items.iter().filter(|i| i.category == "clothing").count()
         ));
+        if let Some(z) = zips {
+            let available = self.items.iter().filter(|i| z.get(&i.uuid).is_some()).count();
+            s.push_str(&format!("  \"available\": {},\n", available));
+            s.push_str(&format!("  \"archives\": {},\n", z.len()));
+        }
         s.push_str("  \"categories\": {");
         let cats: Vec<String> = self
             .by_category()
@@ -266,12 +277,26 @@ impl Catalogue {
         for (n, i) in self.items.iter().enumerate() {
             let slots: Vec<String> = i.slots.iter().map(|x| format!("\"{}\"", esc(x))).collect();
             let rigs: Vec<String> = i.rigs.iter().map(|x| format!("\"{}\"", esc(x))).collect();
+            let archives = match zips {
+                Some(z) => match z.get(&i.uuid) {
+                    Some(names) => {
+                        let paths: Vec<String> = names
+                            .iter()
+                            .map(|n| format!("\"{}\"", esc(&z.path_for(n))))
+                            .collect();
+                        format!("\"zips\": [{}]", paths.join(", "))
+                    }
+                    None => "\"zips\": []".to_string(),
+                },
+                None => "\"zips\": []".to_string(),
+            };
             s.push_str(&format!(
-                "    {{\"uuid\": \"{}\", \"category\": \"{}\", \"slots\": [{}], \"rigs\": [{}], \"tags\": \"{}\"}}{}\n",
+                "    {{\"uuid\": \"{}\", \"category\": \"{}\", \"slots\": [{}], \"rigs\": [{}], {}, \"tags\": \"{}\"}}{}\n",
                 esc(&i.uuid),
                 esc(&i.category),
                 slots.join(", "),
                 rigs.join(", "),
+                archives,
                 esc(&i.tags),
                 if n + 1 == self.items.len() { "" } else { "," }
             ));
@@ -279,6 +304,57 @@ impl Catalogue {
         s.push_str("  ]\n}\n");
         s
     }
+}
+
+/// Zip index built from the depot's `OBJECTS-MAPPED/log.txt`.
+///
+/// One line per archive, named `<uuid>_<code>` — the same basenames as the
+/// sharded files. Codes are variant indexes (`T031` is the most common, then
+/// `T032`…), so a single catalogue item can have several archives; up to 39 in
+/// the corpus, median 1 for clothing.
+#[derive(Clone, Debug, Default)]
+pub struct ZipIndex {
+    pub by_uuid: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl ZipIndex {
+    /// Depot-relative path for a zip basename.
+    ///
+    /// Archives are sharded by the first hex character of the UUID:
+    /// `OBJECTS-MAPPED/ARCHIVE/0/00000000-…_T031.zip`.
+    pub fn path_for(&self, name: &str) -> String {
+        let shard = name.chars().next().unwrap_or('0');
+        format!("OBJECTS-MAPPED/ARCHIVE/{shard}/{name}.zip")
+    }
+
+    pub fn get(&self, uuid: &str) -> Option<&Vec<String>> {
+        self.by_uuid.get(uuid)
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_uuid.values().map(|v| v.len()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_uuid.is_empty()
+    }
+}
+
+/// Parse `log.txt`: one `<uuid>_<code>` basename per line.
+pub fn parse_zip_log(text: &str) -> ZipIndex {
+    let mut idx = ZipIndex::default();
+    for line in text.lines() {
+        let name = line.trim();
+        if name.is_empty() || !name.contains('_') {
+            continue;
+        }
+        let uuid = name.split('_').next().unwrap_or("").to_string();
+        idx.by_uuid.entry(uuid).or_default().push(name.to_string());
+    }
+    for v in idx.by_uuid.values_mut() {
+        v.sort();
+    }
+    idx
 }
 
 fn esc(s: &str) -> String {
@@ -374,6 +450,48 @@ mod tests {
         </object_catalogue>"#;
         let c = parse(xml).unwrap();
         assert_eq!(c.items[0].category, "mini_game");
+    }
+
+    #[test]
+    fn zip_log_groups_variants_per_uuid() {
+        let log = "00000000-00000000-00000000-00010001_T031\n\
+                   00000000-00000000-00000000-00010001_T001\n\
+                   B3768836-CD2F4DDA-B1C95EC4-BFDECD2F_T031\n";
+        let idx = parse_zip_log(log);
+        assert_eq!(idx.len(), 3);
+        assert_eq!(idx.by_uuid.len(), 2);
+        let v = idx.get("00000000-00000000-00000000-00010001").unwrap();
+        assert_eq!(v, &vec![
+            "00000000-00000000-00000000-00010001_T001".to_string(),
+            "00000000-00000000-00000000-00010001_T031".to_string(),
+        ]);
+    }
+
+    #[test]
+    fn zip_paths_shard_on_the_first_hex_character() {
+        let idx = parse_zip_log("0abc_T031\nbdef_T001\n");
+        assert_eq!(
+            idx.path_for("0abc_T031"),
+            "OBJECTS-MAPPED/ARCHIVE/0/0abc_T031.zip"
+        );
+        assert_eq!(
+            idx.path_for("bdef_T001"),
+            "OBJECTS-MAPPED/ARCHIVE/b/bdef_T001.zip"
+        );
+    }
+
+    #[test]
+    fn manifest_with_index_reports_availability() {
+        let c = parse(SAMPLE).unwrap();
+        let idx = parse_zip_log("00000000-00000000-00000000-00010001_T031\n");
+        let j = c.to_json_with(Some(&idx));
+        assert!(j.contains("\"available\": 1,"));
+        assert!(j.contains("\"archives\": 1,"));
+        assert!(j.contains(
+            "\"zips\": [\"OBJECTS-MAPPED/ARCHIVE/0/00000000-00000000-00000000-00010001_T031.zip\"]"
+        ));
+        // Items without an archive still carry an empty array.
+        assert!(j.contains("\"zips\": []"));
     }
 
     #[test]

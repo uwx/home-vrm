@@ -512,6 +512,31 @@ Result: 1,063 → **6** uncategorised objects.
 `Torso` (5 items), lowercase `hat` (1) — which a picker that only knew the
 canonical spellings would silently hide.
 
+### Joining the depot's archive index
+
+`--zip-log` takes the depot's `OBJECTS-MAPPED/log.txt` (3.2 MB, one
+`<uuid>_<code>` basename per line) and adds a `zips` array per item, so a UI can
+go straight from a clicked item to the files to fetch:
+
+```
+objects   14340 total, 9876 clothing
+assets    9746/9876 clothing have an archive (98.7%)
+archives  77658 across 68326 uuids
+```
+
+Paths are sharded on the first hex character of the UUID:
+`OBJECTS-MAPPED/ARCHIVE/0/00000000-…-00010001_T031.zip`. Verified end to end —
+three constructed paths all return HTTP 200 from the xet CDN (206 KB, 182 KB,
+290 KB).
+
+`<code>` is a variant index, not a territory: `T031` dominates (40,387
+archives), then `T032` (15,939), `T033` (7,655)…. One UUID can carry up to 39
+variants, though clothing is usually just 1 (median 1, max 5). All variants of an
+item are listed so a caller can fall back if one is unavailable.
+
+349 of 14,340 catalogue items have no archive at all — those are listed with an
+empty `zips` array rather than omitted, so absence is visible rather than silent.
+
 ## Usage
 
 ```sh
