@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use pshome_format::{dds, gltf, mdl, outfit, png, tpose, vrm};
 use pshome_format::pose::Pose;
-use pshome_format::rig::{Gender, Rig, AVATAR_IDS};
+use pshome_format::rig::{Gender, Rig, BODY_IDS};
 use pshome_format::skn;
 
 fn usage() -> ! {
@@ -700,7 +700,7 @@ fn main() -> ExitCode {
         (None, Some(k)) => k,
         (None, None) => {
             if !force {
-                let known: Vec<String> = AVATAR_IDS.iter().map(|i| format!("0x{i:08X}")).collect();
+                let known: Vec<String> = BODY_IDS.iter().map(|i| format!("0x{i:08X}")).collect();
                 eprintln!(
                     "error: skeleton id 0x{id:08X} is not a standard avatar rig \
                      (known: {})\nseveral distinct 81-bone rigs exist, so bone count \
