@@ -118,6 +118,10 @@ pub struct Element {
     pub streams: Vec<Stream>,
     pub material_hash: u32,
     pub flags: u32,
+    /// Set when several models are merged into one: the material index to use
+    /// directly, instead of resolving `material_hash` against a material list
+    /// that now spans multiple sources.
+    pub explicit_material: Option<usize>,
 }
 
 impl Element {
@@ -464,6 +468,7 @@ fn parse_element(c: &mut Cursor<'_>) -> Result<Element, MdlError> {
         streams,
         material_hash,
         flags,
+        explicit_material: None,
     })
 }
 

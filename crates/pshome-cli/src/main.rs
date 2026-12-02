@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pshome_format::{dds, gltf, mdl, png, tpose, vrm};
+use pshome_format::{dds, gltf, mdl, outfit, png, tpose, vrm};
 use pshome_format::pose::Pose;
 use pshome_format::rig::{Gender, Rig, AVATAR_IDS};
 use pshome_format::skn;
@@ -223,7 +223,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut m = match mdl::parse(&mdl_bytes) {
+    let m = match mdl::parse(&mdl_bytes) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("error: {e}");
@@ -266,6 +266,29 @@ fn export_vrm(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    finish_export(
+        m,
+        sk,
+        rig,
+        &out,
+        mdl_path.parent(),
+        corpus,
+        name,
+        do_tpose,
+    )
+}
+
+/// Shared tail of `vrm` and `outfit`: T-pose, textures, VRM extension, write.
+fn finish_export(
+    mut m: mdl::Mdl,
+    sk: skn::Skeleton,
+    rig: &'static Rig,
+    out: &std::path::Path,
+    hint_dir: Option<&std::path::Path>,
+    corpus: Option<PathBuf>,
+    name: Option<String>,
+    do_tpose: bool,
+) -> ExitCode {
     // A-pose -> T-pose, rebaking the mesh through its existing skin weights.
     let (final_sk, final_pose, angles) = if do_tpose {
         match tpose::to_t_pose(&sk, rig) {
@@ -283,7 +306,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
         (sk.clone(), Pose::compose(&sk, rig), (0.0, 0.0))
     };
 
-    let root = corpus.or_else(|| mdl_path.parent().and_then(detect_corpus_root));
+    let root = corpus.or_else(|| hint_dir.and_then(detect_corpus_root));
     let hit = std::cell::Cell::new(0usize);
     let miss = std::cell::Cell::new(0usize);
     let resolve = |n: &str| -> Option<Vec<u8>> {
@@ -301,23 +324,29 @@ fn export_vrm(args: &[String]) -> ExitCode {
         None
     };
 
+    let totals = outfit::totals(&m);
     let mut meta = vrm::Meta::default();
-    meta.name = name.unwrap_or_else(|| {
-        mdl_path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| meta.name.clone())
-    });
+    meta.name = name
+        .or_else(|| {
+            hint_dir
+                .and_then(|d| d.file_name())
+                .map(|s| s.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| meta.name.clone());
     let ext = vrm::extension_json(rig, &meta);
 
     let glb = gltf::build_full(&m, Some((&final_sk, rig, &final_pose)), resolver, Some(&ext));
-    if let Err(e) = std::fs::write(&out, &glb) {
+    if let Err(e) = std::fs::write(out, &glb) {
         eprintln!("cannot write {}: {e}", out.display());
         return ExitCode::FAILURE;
     }
 
     let bones = vrm::human_bones(rig).len();
     println!("wrote     {} ({} bytes)", out.display(), glb.len());
+    println!(
+        "content   {} elements, {} materials, {} verts, {} tris",
+        totals.elements, totals.materials, totals.verts, totals.tris
+    );
     println!(
         "vrm       VRMC_vrm 1.0, {bones} humanoid bones mapped, name {:?}",
         meta.name
@@ -338,6 +367,98 @@ fn export_vrm(args: &[String]) -> ExitCode {
         None => println!("textures  none (no corpus root found; pass --corpus)"),
     }
     ExitCode::SUCCESS
+}
+
+/// Assemble an outfit from several clothing item models.
+fn export_outfit(args: &[String]) -> ExitCode {
+    let mut mdl_paths: Vec<PathBuf> = Vec::new();
+    let mut skn_path: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut corpus: Option<PathBuf> = None;
+    let mut name: Option<String> = None;
+    let mut do_tpose = true;
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--skn" => skn_path = it.next().map(PathBuf::from),
+            "--corpus" => corpus = it.next().map(PathBuf::from),
+            "--name" => name = it.next().cloned(),
+            "--no-tpose" => do_tpose = false,
+            "-o" | "--out" => out = it.next().map(PathBuf::from),
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            s => mdl_paths.push(PathBuf::from(s)),
+        }
+    }
+    let (Some(skn_path), Some(out)) = (skn_path, out) else {
+        eprintln!("usage: pshome-cli outfit <a.mdl> <b.mdl> ... --skn <file.skn> -o <out.vrm> [--corpus DIR] [--name S] [--no-tpose]");
+        return ExitCode::from(2);
+    };
+    if mdl_paths.is_empty() {
+        eprintln!("error: no models given");
+        return ExitCode::from(2);
+    }
+
+    let skn_bytes = match std::fs::read(&skn_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", skn_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let rig: &'static Rig = match skn::header_id(&skn_bytes).ok().and_then(Rig::for_avatar_id) {
+        Some(r) => r,
+        None => {
+            eprintln!("error: {} is not a standard avatar skeleton", skn_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let sk = match skn::parse_with_rig(&skn_bytes, rig) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut models: Vec<mdl::Mdl> = Vec::with_capacity(mdl_paths.len());
+    for p in &mdl_paths {
+        let bytes = match std::fs::read(p) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        match mdl::parse(&bytes) {
+            Ok(m) => models.push(m),
+            Err(e) => {
+                eprintln!("error: {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let merged = match outfit::merge(&models, rig) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let missing = vrm::missing_required(rig);
+    if !missing.is_empty() {
+        eprintln!("error: rig is missing required VRM bones: {missing:?}");
+        return ExitCode::FAILURE;
+    }
+
+    let hint = mdl_paths[0].parent();
+    finish_export(merged, sk, rig, &out, hint, corpus, name, do_tpose)
 }
 
 fn export_glb(args: &[String]) -> ExitCode {
@@ -493,6 +614,9 @@ fn main() -> ExitCode {
         }
         if args[0] == "vrm" {
             return export_vrm(&args[1..]);
+        }
+        if args[0] == "outfit" {
+            return export_outfit(&args[1..]);
         }
         eprintln!("unknown subcommand {:?}\n", args[0]);
         usage();

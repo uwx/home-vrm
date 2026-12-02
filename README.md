@@ -20,9 +20,11 @@ materials, textures, VRM humanoid map and a T-pose — exports to a **1.14 MB
 | M1b | DDS/DXT → PNG, materials + textures in GLB | done |
 | M2 | VRM 1.0 extension + humanoid map + A-pose→T-pose | done |
 | M2b | Material mapping from `renderStateBits` (lit PBR, unlit for prelit) | done |
-| M3 | Catalogue manifest (14,340 objects, 9,876 clothing) | not started |
-| M4 | Webapp (three.js preview, slot UI) | not started |
-| M5 | QA | not started |
+| M3 | Outfit assembly (merge body items into one skinned model) | done |
+| M3b | Head accessories (hat/hair/glasses) on the 92-bone aux rig | not started |
+| M4 | Catalogue manifest (14,340 objects, 9,876 clothing, slot conflicts) | not started |
+| M5 | Webapp (three.js preview, slot UI) | not started |
+| M6 | QA | not started |
 
 ## What was established, with evidence
 
@@ -163,6 +165,44 @@ On the hostess outfit `renderStateBits = 12` (z-write + cull) so all five
 materials are **opaque and single-sided**, except the martini glass at 13, which
 blends. That matches what the PS3 did.
 
+## Outfit assembly
+
+`pshome-cli outfit a.mdl b.mdl ... --skn rig.skn -o out.vrm` merges several
+items into one model. Body items already share the 81-bone avatar rig and their
+`blendIndices` are indices into that same rig, so merging needs **no joint
+reindexing** — it is element concatenation plus an explicit element-to-material
+pairing.
+
+That pairing is load-bearing: after merging, `material_hash` lookups would run
+against a material list spanning several files, so two items sharing an instance
+hash could bind each other's textures. Merged elements therefore carry
+`explicit_material`.
+
+### What cannot be merged
+
+Hats, headphones and headdresses bind to a **different skeleton**:
+
+| slot | skeleton | joints |
+|---|---|---|
+| torso, legs, feet, hands, torsolegs, fullbodysuit | avatar | 81 |
+| hat, headphones, headdress | head aux | 92 (female) / 93 (male) |
+
+Their joint indices mean something else, so merging them into the body skin would
+deform the wrong bones. `outfit::merge` refuses rather than producing a silently
+broken avatar:
+
+```
+error: model 1 binds to skeleton 0x8B2A7276 (92 joints), expected 0x2DA3BC3F (81);
+head accessories use the head aux skeleton and cannot be merged into the body mesh
+```
+
+Head accessories need either joint remapping into the 81-bone rig or a second
+skin parented at `Head`. That is the next piece of work.
+
+Verified end to end: bodysuit + gold slippers + gold ring → 9 elements, 9
+materials, 8,096 verts, 10,374 tris, 18 textures, **2.07 MB VRM**, rendering as a
+complete figure with the martini-tray prop still in the left hand.
+
 ## Verification
 
 Every layer is checked against an independent implementation or by round-tripping
@@ -260,6 +300,8 @@ cargo run -- mdl path/to/FILE.MDL --skn FILE.SKN -o out.glb   # skinned GLB
 cargo run -- dds path/to/FILE.DDS -o out.png        # texture decode
 cargo run -- vrm path/to/FILE.MDL --skn FILE.SKN -o out.vrm \
              --corpus USRDIR --name "Casino Hostess"          # VRM 1.0
+cargo run -- outfit torso.mdl legs.mdl feet.mdl --skn rig.skn \
+             -o outfit.vrm --corpus USRDIR                    # assembled outfit
 ```
 
 Exit codes: `0` valid, `1` decode/id/proportion failure, `2` usage error.

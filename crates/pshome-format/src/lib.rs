@@ -8,6 +8,7 @@ pub mod dds;
 pub mod gltf;
 pub mod material;
 pub mod mdl;
+pub mod outfit;
 pub mod png;
 pub mod pose;
 pub mod rig;

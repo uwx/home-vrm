@@ -347,11 +347,14 @@ pub fn build_full(
         // material hash: every avatar element shares base `0x1CA1FF20`
         // ("default") while carrying a distinct instance hash.
         let mut mat_ref = String::new();
-        if let Some(mat) = mdl
-            .materials
-            .iter()
-            .find(|m| m.instance_hash == e.material_hash)
-        {
+        let mat = match e.explicit_material {
+            Some(i) => mdl.materials.get(i),
+            None => mdl
+                .materials
+                .iter()
+                .find(|m| m.instance_hash == e.material_hash),
+        };
+        if let Some(mat) = mat {
             let mut colour: Option<&str> = None;
             let mut normal: Option<&str> = None;
             let mut has_alpha = false;
