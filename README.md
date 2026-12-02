@@ -555,9 +555,8 @@ cargo run -- outfit torso.mdl legs.mdl feet.mdl --skn rig.skn \
 cargo run -- depot 00000000-00000000-00000000-00010001 \
              -o out/depot/hair                                # fetch + unpack one item
 cargo run -- build 00000000-00000000-00000000-00030000,00000000-00000000-00000000-00010025 \
-             --manifest out/manifest.json --skn rig.skn -o out.vrm   # build from the depot
-cargo run -- serve --manifest out/manifest.json --skn rig.skn \
-             --head-skn head.skn --port 8080                   # outfit picker in a browser
+             --manifest out/manifest.json -o out.vrm            # build from the depot
+cargo run -- serve --manifest out/manifest.json --gender female --port 8080
 ```
 
 Exit codes: `0` valid, `1` decode/id/proportion failure, `2` usage error.
@@ -591,16 +590,26 @@ one mini-game object shipped 83 files and seven unrelated models, including a
 `RESOURCES.XML` is the only correct answer. Non-clothing objects are rejected
 with their template name.
 
-The `.SKN` is optional when a fetched archive ships one (bodysuit bundles carry
-per-variant skeletons); otherwise pass `--skn` from the retail corpus, since
-clothing archives usually contain meshes, textures and XML but no skeleton.
+**Skeletons are compiled in.** The four bind poses the catalogue is authored
+against ship inside the binary (22 KB total): `body_female`, `body_male`,
+`head_female`, `head_male`. A build picks the one whose header id matches the
+model, so `--skn` is never needed. Resolution order is explicit file → a
+skeleton inside the fetched archive (bodysuit bundles carry one per variant) →
+the embedded copy.
+
 Textures resolve across every fetched item, so a torso that references the shared
 skin atlas needs the body item in the same build; missing maps are reported
 rather than silently white.
 
+The embedded files are retail PlayStation Home 1.86 content. The game is
+abandonware and its developer, Sony's London Studio, is closed; these are the rig
+definitions the entire catalogue references — four skeletons, no art.
+
 Verified end to end: the male skeleton suit resolves to `T034`, builds to 719,452
 bytes / 1,177 verts / 52 humanoid bones, and passes both oracles — Unity
-(`avatar_is_human: true`, 0 validation errors) and Blender (`ok: true`).
+(`avatar_is_human: true`, 0 validation errors) and Blender (`ok: true`). A
+skeleton-suit plus cowboy hat built with no `--skn` at all gives 1,012,788 bytes,
+1,681 verts, and passes Unity with the same zero errors.
 
 ### Outfit picker
 
@@ -633,10 +642,10 @@ Two catalogue details the picker depends on:
   their filename.
 - **Rig uuids separate the genders.** Every clothing item carries exactly one of
   two rigs; the depot's `Male01_*` models all carry `…-00000010-00000000` and the
-  `Female01_*` ones `…-00000010-00000001`. The server reads the `--skn` it was
-  started with, reports the matching rig at `/config`, and the picker hides the
-  other body's items by default (`show all genders` reveals them). Counts follow:
-  4,997 of 9,746 wearable items are for the male body.
+  `Female01_*` ones `…-00000010-00000001`. `serve --gender` reports the matching
+  rig at `/config`, and the picker hides the other body's items by default
+  (`show all genders` reveals them). Counts follow: 4,997 of 9,746 wearable items
+  are for the male body.
 
 Verified in a real browser: 9,746 wearable items listed, male skeleton suit plus a
 cowboy hat builds and renders in T-pose with a working download, and selecting the

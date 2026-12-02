@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use pshome_format::{catalogue, dds, depot, gltf, mdl, outfit, png, tpose, vrm};
+use pshome_format::{builtin, catalogue, dds, depot, gltf, mdl, outfit, png, tpose, vrm};
 use pshome_format::pose::Pose;
 use pshome_format::rig::{Gender, Rig, BODY_IDS};
 use pshome_format::skn;
@@ -544,6 +544,8 @@ fn serve(args: &[String]) -> ExitCode {
     let mut manifest: Option<PathBuf> = None;
     let mut skn: Option<PathBuf> = None;
     let mut head_skn: Option<PathBuf> = None;
+    let mut gender = Gender::Female;
+    let mut gender_set = false;
     let mut port: u16 = 8080;
     let mut out_root = PathBuf::from("out");
     let mut it = args.iter();
@@ -552,6 +554,20 @@ fn serve(args: &[String]) -> ExitCode {
             "--manifest" => manifest = it.next().map(PathBuf::from),
             "--skn" => skn = it.next().map(PathBuf::from),
             "--head-skn" => head_skn = it.next().map(PathBuf::from),
+            "--gender" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("male") | Some("m") => {
+                    gender = Gender::Male;
+                    gender_set = true;
+                }
+                Some("female") | Some("f") => {
+                    gender = Gender::Female;
+                    gender_set = true;
+                }
+                other => {
+                    eprintln!("--gender expects male|female, got {other:?}");
+                    return ExitCode::from(2);
+                }
+            },
             "--port" => match it.next().and_then(|p| p.parse().ok()) {
                 Some(p) => port = p,
                 None => {
@@ -569,7 +585,10 @@ fn serve(args: &[String]) -> ExitCode {
         }
     }
     let Some(manifest) = manifest else {
-        eprintln!("usage: pshome-cli serve --manifest manifest.json [--skn body.skn] [--port 8080]");
+        eprintln!(
+            "usage: pshome-cli serve --manifest manifest.json [--gender male|female] \
+             [--skn body.skn] [--port 8080]"
+        );
         return ExitCode::from(2);
     };
     let manifest_bytes = match std::fs::read(&manifest) {
@@ -580,20 +599,28 @@ fn serve(args: &[String]) -> ExitCode {
         }
     };
 
+    // A skeleton file, when given, decides the gender; otherwise --gender does.
+    if !gender_set {
+        if let Some(r) = skn
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| skn::header_id(&b).ok())
+            .and_then(Rig::for_avatar_id)
+        {
+            gender = r.gender;
+        }
+    }
+
     // The catalogue marks each item with one of two rig uuids. Verified against
     // depot models: every `Male01_*` item carries …-00000010-00000000 and every
     // `Female01_*` item …-00000010-00000001.
-    let gender_rig: Option<String> = skn.as_ref().and_then(|p| {
-        let bytes = std::fs::read(p).ok()?;
-        let rig = skn::header_id(&bytes).ok().and_then(Rig::for_avatar_id)?;
-        Some(
-            match rig.gender {
-                Gender::Female => "00000000-00000000-00000010-00000001",
-                Gender::Male => "00000000-00000000-00000010-00000000",
-            }
-            .to_string(),
-        )
-    });
+    let gender_rig: Option<String> = Some(
+        match gender {
+            Gender::Female => "00000000-00000000-00000010-00000001",
+            Gender::Male => "00000000-00000000-00000010-00000000",
+        }
+        .to_string(),
+    );
     let config_json = serde_json::json!({
         "rig": gender_rig,
         "gender": match gender_rig.as_deref() {
@@ -979,8 +1006,9 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         roots.push(c.clone());
     }
 
-    // Item archives sometimes ship the skeleton themselves (bodysuit bundles
-    // carry one .SKN per variant), so --skn is a fallback, not a requirement.
+    // Resolution order: an explicit file, then a skeleton shipped inside the
+    // item archive (bodysuit bundles carry one per variant), then the copy
+    // compiled into the binary.
     let body_id = models
         .iter()
         .map(|m| m.skeleton_id)
@@ -1003,12 +1031,18 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                     println!("skeleton  {} (shipped with the item)", p.display());
                     (b, p.display().to_string())
                 }
-                None => {
-                    eprintln!(
-                        "error: no skeleton 0x{want:04X} in the given items; pass --skn"
-                    );
-                    return ExitCode::FAILURE;
-                }
+                None => match builtin::by_id(want) {
+                    Some(b) if b.body => {
+                        println!("skeleton  0x{want:08X} (built in)");
+                        (b.bytes.to_vec(), format!("built-in 0x{want:08X}"))
+                    }
+                    _ => {
+                        eprintln!(
+                            "error: no skeleton 0x{want:08X} in the given items and none built in; pass --skn"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                },
             }
         }
     };
@@ -1039,13 +1073,17 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
-        None => head_id
-            .and_then(|id| find_skeleton(&roots, id))
-            .map(|(b, p)| (b, p.display().to_string())),
+        None => head_id.and_then(|id| {
+            find_skeleton(&roots, id)
+                .map(|(b, p)| (b, format!("{} (shipped with the item)", p.display())))
+                .or_else(|| {
+                    builtin::by_id(id).map(|b| (b.bytes.to_vec(), format!("built-in 0x{id:08X}")))
+                })
+        }),
     };
     if let Some((_, label)) = &head_skn {
         if head_id.is_some() && head_skn_path.is_none() {
-            println!("head skel {label} (shipped with the item)");
+            println!("head skel {label}");
         }
     }
 
