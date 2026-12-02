@@ -192,12 +192,21 @@ fn export_vrm(args: &[String]) -> ExitCode {
     let mut corpus: Option<PathBuf> = None;
     let mut name: Option<String> = None;
     let mut do_tpose = true;
+    let mut pivot = tpose::Pivot::Shoulder;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--skn" => skn_path = it.next().map(PathBuf::from),
             "--corpus" => corpus = it.next().map(PathBuf::from),
+            "--tpose-pivot" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("shoulder") => pivot = tpose::Pivot::Shoulder,
+                Some("upperarm") | Some("arm") => pivot = tpose::Pivot::UpperArm,
+                other => {
+                    eprintln!("--tpose-pivot expects shoulder|upperarm, got {other:?}");
+                    return ExitCode::from(2);
+                }
+            },
             "--name" => name = it.next().cloned(),
             "--no-tpose" => do_tpose = false,
             "-o" | "--out" => out = it.next().map(PathBuf::from),
@@ -275,6 +284,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
         corpus,
         name,
         do_tpose,
+        pivot,
     )
 }
 
@@ -288,6 +298,7 @@ fn finish_export(
     corpus: Option<PathBuf>,
     name: Option<String>,
     do_tpose: bool,
+    pivot: tpose::Pivot,
 ) -> ExitCode {
     // VRM fixes the humanoid parent-child relationships. Failing here beats
     // shipping a file Unity silently refuses to rig.
@@ -302,7 +313,7 @@ fn finish_export(
 
     // A-pose -> T-pose, rebaking the mesh through its existing skin weights.
     let (final_sk, final_pose, angles) = if do_tpose {
-        match tpose::to_t_pose(&sk, rig) {
+        match tpose::to_t_pose_with(&sk, rig, pivot) {
             Some(t) => {
                 let angles = (t.left_angle_deg, t.right_angle_deg);
                 m = t.rebake_mdl(&m);
@@ -389,12 +400,21 @@ fn export_outfit(args: &[String]) -> ExitCode {
     let mut name: Option<String> = None;
     let mut do_tpose = true;
     let mut head_skn_path: Option<PathBuf> = None;
+    let mut pivot = tpose::Pivot::Shoulder;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--skn" => skn_path = it.next().map(PathBuf::from),
             "--head-skn" => head_skn_path = it.next().map(PathBuf::from),
+            "--tpose-pivot" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("shoulder") => pivot = tpose::Pivot::Shoulder,
+                Some("upperarm") | Some("arm") => pivot = tpose::Pivot::UpperArm,
+                other => {
+                    eprintln!("--tpose-pivot expects shoulder|upperarm, got {other:?}");
+                    return ExitCode::from(2);
+                }
+            },
             "--corpus" => corpus = it.next().map(PathBuf::from),
             "--name" => name = it.next().cloned(),
             "--no-tpose" => do_tpose = false,
@@ -527,7 +547,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
     }
 
     let hint = mdl_paths[0].parent();
-    finish_export(merged, sk, rig, &out, hint, corpus, name, do_tpose)
+    finish_export(merged, sk, rig, &out, hint, corpus, name, do_tpose, pivot)
 }
 
 fn export_glb(args: &[String]) -> ExitCode {
