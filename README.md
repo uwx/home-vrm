@@ -732,11 +732,42 @@ from the data. The menus name no *default*, so the style ("Normal") and colour
 (the midpoint of the `browndark` swatch) are picked, in `face::LAYERS`. The
 game's exact blend of the two tones is not known.
 
+### Skin tones
+
+The picker has a row of 12 swatches (`--skin 0..11` on `build`, `vrm` and
+`outfit`; a `skin` field in the `/build` request). Tone 0 is the original maps,
+and with it the output is byte-identical to before.
+
+Home let the player choose among twelve swatches (`SW_skin_1..12`), but the
+icons are not in the corpus and the menu has no RGB, so **the game's twelve
+colours are not recoverable**. What is recoverable is its baked tones. The depot
+has body atlases for white, asian, latino/latina and black (and a grey that is
+the chrome droid's, which is not a human tone and is left out). Those turn out
+to be the white atlas scaled per channel: tinting the white map by
+`tone colour / white colour` reproduces each baked atlas to a mean error of
+1.4–3.4 levels out of 255 (`skin.rs` documents the check; grey, being a flat
+desaturated grey, does not fit and errs by 4–5.5).
+
+So a tone is a skin colour on a ramp through those four anchors, and the white
+head and body maps are scaled by it: tone 1, 5, 8 and 12 are Home's own baked
+white, asian, latino/latina and black, the other eight are interpolated between
+them. The same factor goes on the head and the body so the neck seam keeps its
+relationship. Normal and specular maps are untouched, and the eyebrows are
+composited after the tint so they keep their colour.
+
+**Why not just use the baked tone maps?** They were tried first and rejected on
+sight: the baked *head* maps come from specific outfits. The male latino head has
+a goatee painted into it, and the female asian, latina and black heads carry
+heavy eye shadow, lipstick and blush. Swapping the file would give the tone plus
+someone's makeup.
+
+Limits: only the maps named `{male01,female01}_skin_{head,body}_white_c.dds` are
+tinted, so an item that carries its own skin texture under another name keeps
+its colour. Freckles, brow wrinkles and the other `SkinFeatures` sliders are not
+reproduced.
+
 **Still missing:**
 
-- **Skin tones.** Baked maps exist for WHITE, GREY, BLACK, LATINO/LATINA and ASIAN
-  (3–4 MB objects), so a tone picker needs no compositor, only more entries in
-  `shared.rs`.
 - **Face shape.** It is driven by a control rig (`atg_fa_ctrl_*`: ethnicity
   blends, jaw, brows, nose…), not by the mesh. The default is the raw mesh.
 - **Item colours.** Some item textures are also variants (`…_tshirt_fro_c`,

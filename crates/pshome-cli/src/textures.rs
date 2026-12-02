@@ -11,16 +11,23 @@ use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use pshome_format::{agf, dds, face, png};
+use pshome_format::{agf, dds, face, png, skin};
 
 pub struct Index {
     roots: Vec<PathBuf>,
     by_name: RefCell<Option<HashMap<String, PathBuf>>>,
+    /// Skin tone, 0 = the original white maps.
+    skin: usize,
 }
 
 impl Index {
     pub fn new(roots: Vec<PathBuf>) -> Self {
-        Self { roots, by_name: RefCell::new(None) }
+        Self { roots, by_name: RefCell::new(None), skin: 0 }
+    }
+
+    pub fn with_skin(mut self, tone: usize) -> Self {
+        self.skin = tone;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -40,12 +47,16 @@ impl Index {
         self.names().get(&base).cloned()
     }
 
-    /// Decode the texture to PNG, with any face layer the game would have added
-    /// (see `face::LAYERS`) painted on. A layer whose mask is absent or unreadable
-    /// is skipped, leaving the plain baked map.
+    /// Decode the texture to PNG. The chosen skin tone is applied to the white
+    /// skin maps (see `skin`), then any face layer the game would have added (see
+    /// `face::LAYERS`) is painted on top, so brows keep their own colour. A layer
+    /// whose mask is absent or unreadable is skipped, leaving the plain map.
     pub fn resolve(&self, name: &str) -> Option<Vec<u8>> {
         let bytes = std::fs::read(self.path_for(name)?).ok()?;
         let mut img = dds::parse(&bytes).ok()?;
+        if let Some(male) = skin::tone_target(name) {
+            skin::tint(&mut img.rgba, skin::factor(male, self.skin));
+        }
         if let Some(layer) = face::layer_for(name) {
             let mask = self
                 .path_for(layer.agf)

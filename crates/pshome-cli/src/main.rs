@@ -43,6 +43,7 @@ EXPORT OPTIONS (vrm / outfit):
     --tpose-pivot <p> shoulder | upperarm (default upperarm)
                       upperarm: skeleton correct, deltoid folds
                       shoulder: mesh smooth, arms ~11 cm too high
+    --skin <n>        skin tone 0..11 (default 0, the original maps); see README
 
 EXIT:
     0  decoded and validated
@@ -208,6 +209,14 @@ fn detect_corpus_root(start: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
+/// Parse the value of `--skin`: a tone index, 0 being the original white maps.
+fn parse_skin(v: Option<&String>) -> Result<usize, String> {
+    let max = pshome_format::skin::TONES - 1;
+    v.and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| *n <= max)
+        .ok_or_else(|| format!("--skin expects a tone 0..{max}"))
+}
+
 fn export_vrm(args: &[String]) -> ExitCode {
     let mut mdl_path: Option<PathBuf> = None;
     let mut skn_path: Option<PathBuf> = None;
@@ -216,6 +225,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
     let mut name: Option<String> = None;
     let mut do_tpose = true;
     let mut pivot = tpose::Pivot::UpperArm;
+    let mut skin_tone = 0usize;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -227,6 +237,13 @@ fn export_vrm(args: &[String]) -> ExitCode {
                 Some("upperarm") | Some("arm") => pivot = tpose::Pivot::UpperArm,
                 other => {
                     eprintln!("--tpose-pivot expects shoulder|upperarm, got {other:?}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--skin" => match parse_skin(it.next()) {
+                Ok(n) => skin_tone = n,
+                Err(e) => {
+                    eprintln!("{e}");
                     return ExitCode::from(2);
                 }
             },
@@ -313,6 +330,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
         name,
         do_tpose,
         pivot,
+        skin_tone,
     )
 }
 
@@ -327,6 +345,7 @@ fn finish_export(
     name: Option<String>,
     do_tpose: bool,
     pivot: tpose::Pivot,
+    skin_tone: usize,
 ) -> ExitCode {
     // VRM fixes the humanoid parent-child relationships. Failing here beats
     // shipping a file Unity silently refuses to rig.
@@ -374,7 +393,7 @@ fn finish_export(
     };
     let hit = std::cell::Cell::new(0usize);
     let missing_names = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
-    let index = textures::Index::new(search.clone());
+    let index = textures::Index::new(search.clone()).with_skin(skin_tone);
     let resolve = |n: &str| -> Option<Vec<u8>> {
         match index.resolve(n) {
             Some(png) => {
@@ -700,6 +719,12 @@ fn serve(args: &[String]) -> ExitCode {
         // The head, bare hands/feet and starting clothes, in slot order, so the
         // picker opens on a complete avatar instead of an empty stage.
         "defaults": catalogue::defaults_for(gender).all(),
+        // Skin tone swatches for this body, as sRGB. Index 0 is the original maps;
+        // `skin_anchors` are the tones that are Home's own baked ones.
+        "skin_tones": (0..pshome_format::skin::TONES)
+            .map(|i| pshome_format::skin::tone_colour(gender == Gender::Male, i).map(|c| c.round() as u8))
+            .collect::<Vec<_>>(),
+        "skin_anchors": pshome_format::skin::ANCHOR_INDEX,
     })
     .to_string()
     .into_bytes();
@@ -904,6 +929,16 @@ fn serve_build(
         }
         other => return Err(format!("unknown pivot {other:?}; use upperarm or shoulder")),
     }
+    // Skin tone index, 0 = the original (white) maps.
+    if let Some(v) = req.get("skin") {
+        let n = v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n < pshome_format::skin::TONES)
+            .ok_or_else(|| format!("skin must be 0..{}", pshome_format::skin::TONES - 1))?;
+        argv.push("--skin".into());
+        argv.push(n.to_string());
+    }
     println!("build     {} item(s) -> {}", names.len(), dst.display());
     // Run the build as a child of this binary: it keeps the validated CLI path
     // verbatim, and lets the real error reach the browser instead of a generic
@@ -949,6 +984,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     let mut refresh = false;
     let mut do_tpose = true;
     let mut pivot = tpose::Pivot::UpperArm;
+    let mut skin_tone = 0usize;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -970,6 +1006,13 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--skin" => match parse_skin(it.next()) {
+                Ok(n) => skin_tone = n,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::from(2);
+                }
+            },
             "--corpus" => corpus = it.next().map(PathBuf::from),
             "--name" => name = it.next().cloned(),
             "--no-tpose" => do_tpose = false,
@@ -986,7 +1029,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         eprintln!(
             "usage: pshome-cli build <uuid>[,<uuid>...] -o <out.vrm> \
              [--manifest manifest.json] [--skn <body.skn>] [--head-skn <head.skn>] \
-             [--corpus DIR] [--base URL] [--name S] [--no-tpose]"
+             [--corpus DIR] [--base URL] [--name S] [--no-tpose] [--skin N]"
         );
         return ExitCode::from(2);
     };
@@ -1192,6 +1235,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         name,
         do_tpose,
         pivot,
+        skin_tone,
     )
 }
 
@@ -1622,6 +1666,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
     let mut do_tpose = true;
     let mut head_skn_path: Option<PathBuf> = None;
     let mut pivot = tpose::Pivot::UpperArm;
+    let mut skin_tone = 0usize;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1633,6 +1678,13 @@ fn export_outfit(args: &[String]) -> ExitCode {
                 Some("upperarm") | Some("arm") => pivot = tpose::Pivot::UpperArm,
                 other => {
                     eprintln!("--tpose-pivot expects shoulder|upperarm, got {other:?}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--skin" => match parse_skin(it.next()) {
+                Ok(n) => skin_tone = n,
+                Err(e) => {
+                    eprintln!("{e}");
                     return ExitCode::from(2);
                 }
             },
@@ -1651,7 +1703,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
     let (Some(skn_path), Some(out)) = (skn_path, out) else {
         eprintln!(
             "usage: pshome-cli outfit <a.mdl> <b.mdl> ... --skn <body.skn> -o <out.vrm> \
-             [--head-skn <head.skn>] [--corpus DIR] [--name S] [--no-tpose]"
+             [--head-skn <head.skn>] [--corpus DIR] [--name S] [--no-tpose] [--skin N]"
         );
         return ExitCode::from(2);
     };
@@ -1723,6 +1775,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
         name,
         do_tpose,
         pivot,
+        skin_tone,
     )
 }
 
@@ -1740,6 +1793,7 @@ fn assemble_and_export(
     name: Option<String>,
     do_tpose: bool,
     pivot: tpose::Pivot,
+    skin_tone: usize,
 ) -> ExitCode {
     // Head accessories live on the head aux rig; rebake them into body space and
     // bind them to Head before merging.
@@ -1802,7 +1856,7 @@ fn assemble_and_export(
         return ExitCode::FAILURE;
     }
 
-    finish_export(merged, sk, rig, &out, roots, corpus, name, do_tpose, pivot)
+    finish_export(merged, sk, rig, &out, roots, corpus, name, do_tpose, pivot, skin_tone)
 }
 
 fn export_glb(args: &[String]) -> ExitCode {

@@ -18,6 +18,7 @@ pub mod png;
 pub mod pose;
 pub mod rig;
 pub mod shared;
+pub mod skin;
 pub mod skn;
 pub mod tpose;
 pub mod vrm;
