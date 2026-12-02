@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pshome_format::{dds, gltf, mdl, outfit, png, tpose, vrm};
+use pshome_format::{catalogue, dds, gltf, mdl, outfit, png, tpose, vrm};
 use pshome_format::pose::Pose;
 use pshome_format::rig::{Gender, Rig, BODY_IDS};
 use pshome_format::skn;
@@ -423,7 +423,73 @@ fn finish_export(
     ExitCode::SUCCESS
 }
 
-/// Assemble an outfit from several clothing item models.
+/// Build a catalogue manifest from an `OBJECTCATALOGUE_*.xml`.
+fn build_manifest(args: &[String]) -> ExitCode {
+    let mut path: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-o" | "--out" => out = it.next().map(PathBuf::from),
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            s => path = Some(PathBuf::from(s)),
+        }
+    }
+    let (Some(path), Some(out)) = (path, out) else {
+        eprintln!("usage: pshome-cli manifest <OBJECTCATALOGUE.xml> -o <manifest.json>");
+        return ExitCode::from(2);
+    };
+
+    let xml = match std::fs::read(&path) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let cat = match catalogue::parse(&xml) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let json = cat.to_json();
+    if let Err(e) = std::fs::write(&out, &json) {
+        eprintln!("cannot write {}: {e}", out.display());
+        return ExitCode::FAILURE;
+    }
+
+    let clothing = cat.items.iter().filter(|i| i.category == "clothing").count();
+    println!("wrote     {} ({} bytes)", out.display(), json.len());
+    println!("objects   {} total, {} clothing", cat.items.len(), clothing);
+    print!("categories");
+    for (k, v) in cat.by_category().iter().take(8) {
+        print!(" {k}={v}");
+    }
+    println!();
+    print!("slots    ");
+    for (k, v) in cat.by_slot().iter().take(16) {
+        print!(" {k}={v}");
+    }
+    println!();
+    if !cat.unknown_slots.is_empty() {
+        let mut seen: Vec<&String> = Vec::new();
+        for s in &cat.unknown_slots {
+            if !seen.contains(&s) {
+                seen.push(s);
+            }
+        }
+        println!("unmapped  {} distinct slot token(s): {:?}", seen.len(), &seen[..seen.len().min(10)]);
+    }
+    ExitCode::SUCCESS
+}
+
 fn export_outfit(args: &[String]) -> ExitCode {
     let mut mdl_paths: Vec<PathBuf> = Vec::new();
     let mut skn_path: Option<PathBuf> = None;
@@ -738,6 +804,9 @@ fn main() -> ExitCode {
         }
         if args[0] == "outfit" {
             return export_outfit(&args[1..]);
+        }
+        if args[0] == "manifest" {
+            return build_manifest(&args[1..]);
         }
         eprintln!("unknown subcommand {:?}\n", args[0]);
         usage();

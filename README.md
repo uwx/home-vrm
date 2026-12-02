@@ -1,46 +1,4 @@
 # pshome-vrm
-## Catalogue manifest
-
-`pshome-cli manifest OBJECTCATALOGUE_*.xml -o manifest.json` turns the depot's
-catalogue into a pickable wardrobe. Against `OBJECTCATALOGUE_2010-11-05`
-(9.4 MB):
-
-```
-objects   14340 total, 9876 clothing
-categories clothing=9876 furniture=2490 mini_game=1034 category_id=702
-           world_map=102 scene_entitlement=63 communication_id=37 arcade_game=29
-slots     Tors=4198 Legs=1370 Hat=1285 Feet=1180 Hands=1165 Glasses=347
-          HeadPhones=221 Outfits=190 Hair=149 JewelLeftEar=93 JewelRightEar=69
-          FacialHair=26 JewelBothEars=3 Race=1
-rigs      00000000-…-00000010-00000000 (male) 5052
-          00000000-…-00000010-00000001 (female) 4824
-```
-
-The rig split matches an independent Python census exactly, which is the useful
-cross-check: the manifest is not just parsing, it agrees with a separate
-implementation on the numbers that matter.
-
-Slot counts are **coverage**, not item counts — `Tors=4198` exceeds the 4,005
-single-`Tors` items because multi-slot entries (`Tors Legs Feet`, 101 items) count
-toward each slot they claim. That is the number an outfit builder needs, since it
-must refuse overlapping coverage.
-
-### Two bugs this caught
-
-Both were silent data loss:
-
-1. **Category came from element text.** `<mini_game/>` is self-closing and never
-   emits text, so 1,063 objects had an empty category. The category is the
-   element's *name*; its text is the subcategory (`<furniture>Appliance</furniture>`).
-2. **`Event::Empty` was unhandled.** quick-xml reports `<mini_game/>` as `Empty`,
-   not `Start`+`End`, so even the name fix did nothing until that arm existed.
-
-Result: 1,063 → **6** uncategorised objects.
-
-`<clothing>` is a space-separated slot *set*, and a few strays need normalising —
-`Torso` (5 items), lowercase `hat` (1) — which a picker that only knew the
-canonical spellings would silently hide.
-
 
 PlayStation Home avatar assets → VRM, in Rust.
 
@@ -511,6 +469,48 @@ The angle is derived from **arm→forearm**, not arm→hand. arm→hand forces t
 whole limb level and leaves the upper arm tilted; the spec's criterion is that
 the upper arm is horizontal, which arm→forearm satisfies directly (residual
 hand droop 3.4 mm, from the elbow's natural bend).
+
+## Catalogue manifest
+
+`pshome-cli manifest OBJECTCATALOGUE_*.xml -o manifest.json` turns the depot's
+catalogue into a pickable wardrobe. Against `OBJECTCATALOGUE_2010-11-05`
+(9.4 MB):
+
+```
+objects   14340 total, 9876 clothing
+categories clothing=9876 furniture=2490 mini_game=1034 category_id=702
+           world_map=102 scene_entitlement=63 communication_id=37 arcade_game=29
+slots     Tors=4198 Legs=1370 Hat=1285 Feet=1180 Hands=1165 Glasses=347
+          HeadPhones=221 Outfits=190 Hair=149 JewelLeftEar=93 JewelRightEar=69
+          FacialHair=26 JewelBothEars=3 Race=1
+rigs      00000000-…-00000010-00000000 (male) 5052
+          00000000-…-00000010-00000001 (female) 4824
+```
+
+The rig split matches an independent Python census exactly, which is the useful
+cross-check: the manifest is not just parsing, it agrees with a separate
+implementation on the numbers that matter.
+
+Slot counts are **coverage**, not item counts — `Tors=4198` exceeds the 4,005
+single-`Tors` items because multi-slot entries (`Tors Legs Feet`, 101 items) count
+toward each slot they claim. That is the number an outfit builder needs, since it
+must refuse overlapping coverage.
+
+### Two bugs this caught
+
+Both were silent data loss:
+
+1. **Category came from element text.** `<mini_game/>` is self-closing and never
+   emits text, so 1,063 objects had an empty category. The category is the
+   element's *name*; its text is the subcategory (`<furniture>Appliance</furniture>`).
+2. **`Event::Empty` was unhandled.** quick-xml reports `<mini_game/>` as `Empty`,
+   not `Start`+`End`, so even the name fix did nothing until that arm existed.
+
+Result: 1,063 → **6** uncategorised objects.
+
+`<clothing>` is a space-separated slot *set*, and a few strays need normalising —
+`Torso` (5 items), lowercase `hat` (1) — which a picker that only knew the
+canonical spellings would silently hide.
 
 ## Usage
 
