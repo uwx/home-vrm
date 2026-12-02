@@ -406,7 +406,6 @@ fn export_outfit(args: &[String]) -> ExitCode {
         }
     }
     let (Some(skn_path), Some(out)) = (skn_path, out) else {
-        eprintln!("usage: pshome-cli outfit <a.mdl> <b.mdl> ... --skn <file.skn> -o <out.vrm> [--corpus DIR] [--name S] [--no-tpose]");
         return ExitCode::from(2);
     };
     if mdl_paths.is_empty() {
@@ -454,7 +453,6 @@ fn export_outfit(args: &[String]) -> ExitCode {
         }
     }
 
-    let merged = match outfit::merge(&models, rig) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("error: {e}");

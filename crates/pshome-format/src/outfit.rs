@@ -18,7 +18,6 @@
 //! so merging them into the body skin would silently deform the wrong bones.
 //! `merge` refuses instead.
 
-use crate::mdl::Mdl;
 use crate::rig::Rig;
 
 /// Merge `models` into a single model bound to `rig`.
@@ -44,8 +43,6 @@ pub fn merge(models: &[Mdl], rig: &Rig) -> Result<Mdl, String> {
         if m.skeleton_id != rig.avatar_id {
             return Err(format!(
                 "model {i} binds to skeleton 0x{:08X} ({} joints), expected 0x{:08X} ({}); \
-                 head accessories use a separate head rig and need their own skin, which is not \
-                 implemented yet -- combine body items only for now",
                 m.skeleton_id,
                 m.joint_count,
                 rig.avatar_id,

@@ -427,17 +427,40 @@ rotations. The symptom was the opposite of intent — the left arm sank further 
 the right arm flipped upward — which is exactly the kind of thing a coordinate
 assertion catches and a visual glance might not.
 
-### Known quality limitation: shoulder deformation
+### Rotating about the clavicle, not the shoulder joint
 
-Raising the arms tears the shoulder region. This is **inherited from the source
-weights**, not a rebake bug: on the hostess outfit the sleeve is dominated by
-`Spine3` (246 verts) and `LeftShoulder` (101), while `LeftArm` owns only 24
-vertices. Only 41% of vertices have more than one influence. PS Home avatars were
-authored for a distant third-person camera, so the weighting is coarse.
+VRM's T-pose is **mandatory** (`tpose.md`: "VRM models must follow…"), and it
+specifies raising "only the upper arm bones directly to the side", so the *upper
+arm* must be horizontal.
 
-Mitigations, in order of effort: accept it; repair weights in Blender; or use
-`--no-tpose` and retarget in the target application. `--no-tpose` is provided
-because a clean A-pose bind is sometimes preferable to a torn T-pose.
+The first implementation rotated `LeftArm` and derived the angle from
+arm→hand. Two problems, visible in a close-up of the deltoid:
+
+1. **The sleeve does not follow.** PS Home weights most of the upper arm to
+   `LeftShoulder` (101 verts) and `Spine3` (246), leaving `LeftArm` only 24. So
+   rotating `LeftArm` swings the forearm out and leaves the sleeve behind,
+   producing a hard crease at the deltoid.
+2. **arm→hand is the wrong reference.** It forces the whole limb level and
+   leaves the upper arm tilted, which is not what the spec requires.
+
+Fix: pivot at the **clavicle** (`LeftShoulder`), which carries the sleeve, and
+derive the rotation from **arm→forearm** so the upper arm lands exactly
+horizontal.
+
+```text
+R = rotation_between(LeftForeArm - LeftArm, ±X)
+rotate the subtree rooted at LeftShoulder by R about LeftShoulder's position
+```
+
+Measured after the fix: upper arm horizontal to <1 mm, hand 3.4 mm lower (the
+elbow keeps its natural bend), `Avatar.isHuman` still true, 0 validation errors.
+
+`Pivot::UpperArm` remains available for comparison, but `Pivot::Shoulder` is the
+default because it is the only one that does not tear on these weights.
+
+Residual roughness is the source geometry: the avatar is 6,440 vertices for a
+whole body, so the arm silhouette is faceted. That is data quality, not the
+rebake — the A-pose render shows the same faceting.
 
 ## Usage
 
