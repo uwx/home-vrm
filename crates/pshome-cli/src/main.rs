@@ -821,6 +821,17 @@ fn serve_build(
         argv.push("--head-skn".into());
         argv.push(s.display().to_string());
     }
+    // T-pose pivot: "upperarm" folds the deltoid but keeps the arm height
+    // correct; "shoulder" leaves the mesh clean but lifts the arms. Let the
+    // caller choose per build.
+    let pivot = req.get("pivot").and_then(|v| v.as_str()).unwrap_or("upperarm");
+    match pivot {
+        "upperarm" | "shoulder" => {
+            argv.push("--tpose-pivot".into());
+            argv.push(pivot.to_string());
+        }
+        other => return Err(format!("unknown pivot {other:?}; use upperarm or shoulder")),
+    }
     println!("build     {} item(s) -> {}", names.len(), dst.display());
     // Run the build as a child of this binary: it keeps the validated CLI path
     // verbatim, and lets the real error reach the browser instead of a generic

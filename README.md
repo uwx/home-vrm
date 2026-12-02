@@ -640,6 +640,12 @@ though the asset pipeline does not.
 unpick debounces 350 ms and rebuilds, with a dirty flag so a second change during
 a build re-runs once it finishes. The button remains for a manual retry.
 
+**T-pose pivot is switchable.** The `T-pose pivot` selector sends `pivot:
+"upperarm" | "shoulder"` with the build and the server forwards it as
+`--tpose-pivot`. Changing it rebuilds immediately. `upperarm` (default) keeps the
+arm height correct and folds the deltoid; `shoulder` leaves the mesh clean but
+raises the arms about 11 cm, which the preview makes obvious.
+
 **Names and previews come from psho.me.** The catalogue's `<tags>` only covers
 97% of clothing and leaves the rest showing internal filenames. `manifest
 --names` merges psho.me's pipe-delimited `All_Items.xml`, which indexes 66,678
