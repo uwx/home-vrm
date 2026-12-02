@@ -42,7 +42,9 @@ pub struct RigBone {
 #[derive(Clone, Copy, Debug)]
 pub struct Rig {
     pub gender: Gender,
-    pub bones: &'static [(&'static str, i16); 81],
+    /// Bone names and parent indices. A slice rather than a fixed array: the
+    /// body rigs have 81 bones, the head aux rigs 92 (female) and 93 (male).
+    pub bones: &'static [(&'static str, i16)],
     /// `SK08` skeleton id this rig table is valid for.
     ///
     /// Bone count alone is **not** a sufficient guard: `CHARACTERS_V2/MALE/
@@ -53,7 +55,10 @@ pub struct Rig {
 }
 
 /// Standard avatar skeleton ids observed in the retail corpus.
-pub const AVATAR_IDS: &[u32] = &[0x2DA3BC3F, 0x51EC8E29];
+pub const BODY_IDS: &[u32] = &[0x2DA3BC3F, 0x51EC8E29];
+
+/// Head aux-skeleton ids, used by hats, headphones and headdresses.
+pub const HEAD_IDS: &[u32] = &[0x8B2A7276, 0xDE082E6B];
 
 pub const FEMALE_BONES: [(&str, i16); 81] = [
     ("PelvisRoot", -1), ("Pelvis", 0), ("Hips", 1),
@@ -115,8 +120,56 @@ pub const MALE_BONES: [(&str, i16); 81] = [
     ("RightForeArm_Helper2", 77), ("RightArm_Helper2", 53), ("RightArm_Helper1", 53),
 ];
 
+/// Female head aux rig, from `artsource/TOOLS/HDKMaya/Templates/Female01_Head.ma`.
+///
+/// 92 joints, rooted at **`Spine3`** — the aux skeleton hangs off the chest, as
+/// the avatar ODC's `<auxiliary_skeletons>` describes. Its SKN translations are
+/// exactly the template's divided by 100 (Maya centimetres vs SKN metres), and
+/// in the same order, so this table applies directly to `0x8B2A7276`.
+///
+/// Bones 63-76 are accessory controls (`ACCESSORY`, `ACCESSORY_SHIFT_XY`, …),
+/// which is what hats and headphones are weighted to.
+pub const HEAD_FEMALE_BONES: [(&str, i16); 92] = [
+    ("Spine3", -1), ("Neck", 0), ("Neck1", 1),
+    ("Head", 2), ("Head_length", 3), ("HeadNull", 4),
+    ("Head_Scale", 4), ("NULL", 6), ("FACE_scale_cleaner", 7),
+    ("FACE_scale_mod", 8), ("FACE_doublechin_cleaner", 9), ("FACE_doublechin_mod", 10),
+    ("FACE_left_cheek_cleaner", 9), ("FACE_left_cheek_shift_compensate", 12), ("FACE_left_cheek_mod", 13),
+    ("FACE_right_cheek_cleaner", 9), ("FACE_right_cheek_shift_compensate", 15), ("FACE_right_cheek_mod", 16),
+    ("FACE_left_brow_cleaner", 9), ("FACE_left_brow_shift_compensate", 18), ("FACE_left_brow_socket_shift", 19),
+    ("FACE_left_brow_mod", 20), ("FACE_right_brow_cleaner", 9), ("FACE_right_brow_shift_compensate", 22),
+    ("FACE_right_brow_socket_shift", 23), ("FACE_right_brow_mod", 24), ("FACE_lips_cleaner", 9),
+    ("FACE_lips_mod", 26), ("FACE_jowl_cleaner", 9), ("FACE_jowl_mod", 28),
+    ("FACE_chin_cleaner", 9), ("FACE_chin_mod", 30), ("FACE_nose_position_cleaner", 9),
+    ("FACE_nose_position_mod", 32), ("FACE_nosetip_cleaner", 33), ("FACE_nosetip_mod", 34),
+    ("FACE_bridge_cleaner", 33), ("FACE_bridge_mod", 36), ("FACE_noseflare_cleaner", 33),
+    ("FACE_noseflare_mod", 38), ("FACE_filler_cleaner", 9), ("FACE_filler_mod", 40),
+    ("FACE_mid_brow_cleaner", 9), ("FACE_mid_brow_shift_compensate", 42), ("FACE_mid_brow_mod", 43),
+    ("Glasses_compensate", 9), ("FACE_skull_cleaner", 7), ("FACE_skull_scale", 46),
+    ("FACE_skull_mod", 47), ("FACE_right_ear_cleaner", 47), ("FACE_right_ear_jug_mod", 49),
+    ("FACE_right_ear_mod", 50), ("FACE_left_ear_cleaner", 47), ("FACE_left_ear_jug_mod", 52),
+    ("FACE_left_ear_mod", 53), ("FACE_left_eyesocket_cleaner", 7), ("FACE_left_eyesocket_mod", 55),
+    ("FACE_left_eyesocket_jnt", 56), ("FACE_left_eye", 56), ("FACE_right_eyesocket_cleaner", 7),
+    ("FACE_right_eyesocket_mod", 59), ("FACE_right_eyesocket_jnt", 60), ("FACE_right_eye", 60),
+    ("ACCESSORY_cleaner", 7), ("ACCESSORY", 63), ("ACCESSORY_ROTATION_X_cleaner", 64),
+    ("ACCESSORY_ROTATION_X", 65), ("ACCESSORY_left_mod_cleaner", 66), ("ACCESSORY_left_mod", 67),
+    ("ACCESSORY_right_mod_cleaner", 66), ("ACCESSORY_right_mod", 69), ("ACCESSORY_SHIFT_XY", 65),
+    ("ACCESSORY_SCALE_Z", 71), ("ACCESSORY_shift_XYZ_cleaner", 72), ("ACCESSORY_shift_XYZ", 73),
+    ("ACCESSORY_bridge_cleaner", 74), ("ACCESSORY_bridge_mod", 75), ("Jaw_cleaner", 6),
+    ("MIDLOD_Jaw_Open", 77), ("TEETH_shift", 78), ("jawPivotJ_1", 79),
+    ("TONGUE_01", 80), ("TONGUE_02", 81), ("TONGUE_end", 82),
+    ("Neck1_length", 2), ("Neck1_bloat", 84), ("Neck_length", 1),
+    ("Neck_bloat", 86), ("LeftShoulder", 0), ("LeftArm", 88),
+    ("RightShoulder", 0), ("RightArm", 90),
+];
+
 pub const FEMALE: Rig = Rig { gender: Gender::Female, bones: &FEMALE_BONES, avatar_id: 0x2DA3BC3F };
 pub const MALE: Rig = Rig { gender: Gender::Male, bones: &MALE_BONES, avatar_id: 0x51EC8E29 };
+pub const HEAD_FEMALE: Rig = Rig {
+    gender: Gender::Female,
+    bones: &HEAD_FEMALE_BONES,
+    avatar_id: 0x8B2A7276,
+};
 
 impl Rig {
     pub fn for_gender(g: Gender) -> &'static Rig {
@@ -126,10 +179,16 @@ impl Rig {
         }
     }
 
-    /// Resolve the rig for an `SK08` skeleton id, or `None` if it is not a
-    /// standard avatar skeleton.
+    /// Resolve the rig for an `SK08` skeleton id, or `None` if unknown.
     pub fn for_avatar_id(id: u32) -> Option<&'static Rig> {
-        [&FEMALE, &MALE].into_iter().find(|r| r.avatar_id == id)
+        [&FEMALE, &MALE, &HEAD_FEMALE]
+            .into_iter()
+            .find(|r| r.avatar_id == id)
+    }
+
+    /// True for the head aux rig, which cannot be merged into the body skin.
+    pub fn is_head_rig(&self) -> bool {
+        HEAD_IDS.contains(&self.avatar_id)
     }
 
     pub fn len(&self) -> usize {
@@ -198,6 +257,20 @@ mod tests {
     fn both_rigs_validate() {
         FEMALE.validate().unwrap();
         MALE.validate().unwrap();
+    }
+
+    #[test]
+    fn head_rig_is_well_formed() {
+        HEAD_FEMALE.validate().unwrap();
+        assert_eq!(HEAD_FEMALE.len(), 92);
+        assert_eq!(HEAD_FEMALE.bones[0].0, "Spine3", "aux rig roots at the chest");
+        assert!(HEAD_FEMALE.is_head_rig());
+        assert!(!FEMALE.is_head_rig());
+        // Accessory attachment bones must exist: hats and headphones weight to them.
+        for b in ["ACCESSORY", "ACCESSORY_SHIFT_XY", "Glasses_compensate"] {
+            assert!(HEAD_FEMALE.index_of(b).is_some(), "missing {b}");
+        }
+        assert_eq!(Rig::for_avatar_id(0x8B2A7276).unwrap().avatar_id, 0x8B2A7276);
     }
 
     #[test]

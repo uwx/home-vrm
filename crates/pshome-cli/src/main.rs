@@ -768,10 +768,29 @@ fn main() -> ExitCode {
     let hips = vrm::HUMANOID_MAP
         .iter()
         .find(|(v, _)| *v == "hips")
-        .and_then(|(_, p)| rig.index_of(p))
-        .expect("hips bone");
-    let lh = rig.index_of("LeftHand").unwrap();
-    let rh = rig.index_of("RightHand").unwrap();
+        .and_then(|(_, p)| rig.index_of(p));
+    let (Some(hips), Some(lh), Some(rh)) =
+        (hips, rig.index_of("LeftHand"), rig.index_of("RightHand"))
+    else {
+        // A head aux rig has no humanoid mapping: no legs, no arms. Report the
+        // composed skeleton instead of panicking.
+        println!("\n  bones (rig has no humanoid mapping)");
+        for i in 0..sk.bones.len() {
+            let p = rig
+                .parent(i)
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "-".into());
+            let q = pose.bones[i].pos;
+            println!(
+                "  {i:3}  {p:>6}  {:<30} {:+.3}  {:+.3}  {:+.3}",
+                rig.name(i),
+                q[0],
+                q[1],
+                q[2]
+            );
+        }
+        return ExitCode::SUCCESS;
+    };
     println!("hips y    {:.3}", pose.bones[hips].pos[1]);
     println!(
         "hand x    {:.3} / {:.3}  (symmetry {:.4})",
