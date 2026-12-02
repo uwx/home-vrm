@@ -150,25 +150,22 @@ pub fn mat4_mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     out
 }
 
-/// Inverse of an affine matrix `[R | t]` with orthonormal `R`:
-/// `[R^T | -R^T t]`.
+/// Inverse of an affine matrix `[R | t]` with orthonormal `R`: `[Rᵀ | -Rᵀ t]`.
+///
+/// Matrices are column-major (`m[col][row]`), so transposing the rotation just
+/// swaps the two indices, and `Rᵀ t` is `Σⱼ m[i][j] · tⱼ`. (An earlier version
+/// computed `R t` instead, which is only right when `R` is symmetric.)
 pub fn mat4_inverse_affine(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
-    // Transpose the rotation part.
-    let r = [
-        [m[0][0], m[1][0], m[2][0]],
-        [m[0][1], m[1][1], m[2][1]],
-        [m[0][2], m[1][2], m[2][2]],
-    ];
     let t = [m[3][0], m[3][1], m[3][2]];
     let it = [
-        -(r[0][0] * t[0] + r[0][1] * t[1] + r[0][2] * t[2]),
-        -(r[1][0] * t[0] + r[1][1] * t[1] + r[1][2] * t[2]),
-        -(r[2][0] * t[0] + r[2][1] * t[1] + r[2][2] * t[2]),
+        -(m[0][0] * t[0] + m[0][1] * t[1] + m[0][2] * t[2]),
+        -(m[1][0] * t[0] + m[1][1] * t[1] + m[1][2] * t[2]),
+        -(m[2][0] * t[0] + m[2][1] * t[1] + m[2][2] * t[2]),
     ];
     [
-        [r[0][0], r[0][1], r[0][2], 0.0],
-        [r[1][0], r[1][1], r[1][2], 0.0],
-        [r[2][0], r[2][1], r[2][2], 0.0],
+        [m[0][0], m[1][0], m[2][0], 0.0],
+        [m[0][1], m[1][1], m[2][1], 0.0],
+        [m[0][2], m[1][2], m[2][2], 0.0],
         [it[0], it[1], it[2], 1.0],
     ]
 }
@@ -201,6 +198,29 @@ impl Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `W · inverse(W)` must be the identity for a rotation that is not symmetric
+    /// and a non-trivial translation. The old inverse negated `R t` instead of
+    /// `Rᵀ t`, so a rotated bone with an offset came back displaced.
+    #[test]
+    fn affine_inverse_undoes_a_rotated_and_translated_matrix() {
+        let a = 0.9f32 / 2.0;
+        let q = [a.sin(), 0.0, 0.0, a.cos()]; // 0.9 rad about X
+        let m = quat_pos_to_mat4(q, [0.3, -1.2, 0.5]);
+        let inv = mat4_inverse_affine(&m);
+        let id = mat4_mul(&m, &inv);
+        for c in 0..4 {
+            for r in 0..4 {
+                let want = if c == r { 1.0 } else { 0.0 };
+                assert!((id[c][r] - want).abs() < 1e-5, "[{c}][{r}] = {}", id[c][r]);
+            }
+        }
+        let p = [0.7, 0.2, -0.4];
+        let back = mat4_transform_point(&inv, mat4_transform_point(&m, p));
+        for i in 0..3 {
+            assert!((back[i] - p[i]).abs() < 1e-5, "{back:?}");
+        }
+    }
 
     #[test]
     fn identity_rotation_leaves_vector_alone() {

@@ -57,6 +57,72 @@ fn json_escape(s: &str) -> String {
 /// usable from WASM.
 pub type TextureResolver<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 
+/// Pack a model's per-vertex weights into glTF's four-wide, normalised form.
+///
+/// A model stores `per_vertex` weights per vertex — 3 for most (`x11y11z10`), 2 for
+/// version `0x101` models such as the hair — but always 4 bone indices. Only the
+/// stored weights count; the remaining glTF slots are zero. Reading a fixed three
+/// would, for a 2-weight model, take the *next vertex's* first weight as this
+/// vertex's third.
+pub(crate) fn pack_weights(data: &[f32], per_vertex: usize, nv: usize) -> Vec<f32> {
+    let take = per_vertex.min(4);
+    let mut out = Vec::with_capacity(nv * 4);
+    for i in 0..nv {
+        let base = i * per_vertex;
+        let mut w = [0f32; 4];
+        let mut ok = take > 0;
+        for k in 0..take {
+            match data.get(base + k) {
+                Some(v) => w[k] = v.max(0.0),
+                None => ok = false,
+            }
+        }
+        let s: f32 = w.iter().sum();
+        if ok && s > 1e-6 {
+            out.extend_from_slice(&[w[0] / s, w[1] / s, w[2] / s, w[3] / s]);
+        } else {
+            out.extend_from_slice(&[1.0, 0.0, 0.0, 0.0]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod weight_tests {
+    use super::pack_weights;
+
+    #[test]
+    fn three_weights_are_normalised_into_the_first_three_slots() {
+        let w = pack_weights(&[0.5, 0.25, 0.25], 3, 1);
+        assert_eq!(w, vec![0.5, 0.25, 0.25, 0.0]);
+    }
+
+    /// A 2-weight model must not borrow the next vertex's first weight as a third.
+    #[test]
+    fn two_weight_models_do_not_read_across_vertices() {
+        // Vertex 0 is [0.75, 0.25]; vertex 1 is [1.0, 0.0].
+        let w = pack_weights(&[0.75, 0.25, 1.0, 0.0], 2, 2);
+        assert_eq!(&w[0..4], &[0.75, 0.25, 0.0, 0.0], "vertex 0");
+        assert_eq!(&w[4..8], &[1.0, 0.0, 0.0, 0.0], "vertex 1");
+    }
+
+    #[test]
+    fn four_weights_are_all_kept() {
+        let w = pack_weights(&[0.4, 0.3, 0.2, 0.1], 4, 1);
+        for (g, e) in w.iter().zip([0.4, 0.3, 0.2, 0.1]) {
+            assert!((g - e).abs() < 1e-6, "{w:?}");
+        }
+    }
+
+    #[test]
+    fn unweighted_or_truncated_vertices_fall_back_to_the_first_bone() {
+        assert_eq!(pack_weights(&[0.0, 0.0, 0.0], 3, 1), vec![1.0, 0.0, 0.0, 0.0]);
+        // Second vertex is cut off mid-weights.
+        let w = pack_weights(&[1.0, 0.0, 0.0, 0.5], 3, 2);
+        assert_eq!(&w[4..8], &[1.0, 0.0, 0.0, 0.0]);
+    }
+}
+
 struct Builder {
     bin: Vec<u8>,
     views: Vec<String>,
@@ -316,24 +382,7 @@ pub fn build_full(
                         joints.extend_from_slice(&[0, 0, 0, 0]);
                     }
                 }
-                let mut weights = Vec::with_capacity(nv * 4);
-                let wc = wi.components_per_vertex();
-                for i in 0..nv {
-                    let base = i * wc;
-                    if base + 3 <= wi.data.len() {
-                        let w0 = wi.data[base].max(0.0);
-                        let w1 = wi.data[base + 1].max(0.0);
-                        let w2 = wi.data[base + 2].max(0.0);
-                        let s = w0 + w1 + w2;
-                        if s > 1e-6 {
-                            weights.extend_from_slice(&[w0 / s, w1 / s, w2 / s, 0.0]);
-                        } else {
-                            weights.extend_from_slice(&[1.0, 0.0, 0.0, 0.0]);
-                        }
-                    } else {
-                        weights.extend_from_slice(&[1.0, 0.0, 0.0, 0.0]);
-                    }
-                }
+                let weights = pack_weights(&wi.data, wi.components_per_vertex(), nv);
                 let ja = b.push_u8x4(&joints);
                 let wa = b.push_f32(&weights, 4);
                 attrs.push(format!(r#""JOINTS_0":{ja}"#));

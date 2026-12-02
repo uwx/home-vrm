@@ -3,6 +3,8 @@
 //! Phase M0 of the avatar->VRM pipeline: prove that an `SK08` skeleton decodes
 //! and composes into a human-proportioned bind pose along the correct rig.
 
+mod textures;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -120,6 +122,12 @@ fn inspect_mdl(args: &[String]) -> ExitCode {
             }
         }
     }
+    for mat in &m.materials {
+        println!("  mat 0x{:08X} {:?}", mat.instance_hash, mat.filename);
+        for (h, t) in mat.texture_hashes.iter().zip(mat.textures.iter()) {
+            println!("        tex 0x{h:08X} {:?}", t.filename);
+        }
+    }
     ExitCode::SUCCESS
 }
 
@@ -198,14 +206,6 @@ fn detect_corpus_root(start: &std::path::Path) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Decode a DDS named by an MDL texture path, relative to the corpus root.
-fn resolve_texture(root: &std::path::Path, name: &str) -> Option<Vec<u8>> {
-    let rel = name.trim_start_matches(['\\', '/']).replace('\\', "/");
-    let bytes = std::fs::read(root.join(&rel)).ok()?;
-    let img = dds::parse(&bytes).ok()?;
-    Some(png::encode_rgba(img.width, img.height, &img.rgba))
 }
 
 fn export_vrm(args: &[String]) -> ExitCode {
@@ -373,18 +373,23 @@ fn finish_export(
         None => roots,
     };
     let hit = std::cell::Cell::new(0usize);
-    let miss = std::cell::Cell::new(0usize);
+    let missing_names = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
+    let index = textures::Index::new(search.clone());
     let resolve = |n: &str| -> Option<Vec<u8>> {
-        for r in &search {
-            if let Some(png) = resolve_texture(r, n) {
+        match index.resolve(n) {
+            Some(png) => {
                 hit.set(hit.get() + 1);
-                return Some(png);
+                Some(png)
+            }
+            None => {
+                if !index.is_empty() {
+                    missing_names
+                        .borrow_mut()
+                        .insert(pshome_format::shared::basename(n));
+                }
+                None
             }
         }
-        if !search.is_empty() {
-            miss.set(miss.get() + 1);
-        }
-        None
     };
     let resolver: Option<gltf::TextureResolver> = if search.is_empty() {
         None
@@ -429,13 +434,17 @@ fn finish_export(
     if search.is_empty() {
         println!("textures  none (no asset root; pass --corpus)");
     } else {
+        let missing = missing_names.borrow();
         println!(
             "textures  {} resolved, {} missing ({} root{})",
             hit.get(),
-            miss.get(),
+            missing.len(),
             search.len(),
             if search.len() == 1 { "" } else { "s" }
         );
+        for n in missing.iter() {
+            println!("  missing {n}");
+        }
     }
     ExitCode::SUCCESS
 }
@@ -461,6 +470,52 @@ fn find_files(root: &Path, pred: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk(root, pred, &mut out, 0);
     out
+}
+
+/// Fetch the shared-texture archives that the loaded models need but no fetched
+/// item provides, and add them as texture roots. Returns how many were added.
+///
+/// A failed download is not fatal to the build: the texture is then reported as
+/// missing like any other, and the avatar still exports.
+fn add_shared_textures(
+    models: &[mdl::Mdl],
+    roots: &mut Vec<PathBuf>,
+    base: &str,
+    work: &Path,
+) -> Result<usize, String> {
+    let index = textures::Index::new(roots.clone());
+    let mut missing = std::collections::BTreeSet::<String>::new();
+    for m in models {
+        for mat in &m.materials {
+            for t in &mat.textures {
+                if index.path_for(&t.filename).is_none() {
+                    missing.insert(t.filename.clone());
+                }
+            }
+        }
+    }
+
+    let mut added = 0;
+    for src in pshome_format::shared::sources_for(missing.iter().map(String::as_str)) {
+        let dir = work.join("_shared").join(src.archive);
+        let cached = std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(false);
+        if cached {
+            println!("  shared    {} (cached)", src.archive);
+        } else {
+            let rel = format!(
+                "OBJECTS-MAPPED/ARCHIVE/{}/{}.zip",
+                src.archive.chars().next().unwrap_or('0'),
+                src.archive
+            );
+            let bytes = depot::fetch(base, &rel)?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+            depot::extract_all(&bytes, &dir)?;
+            println!("  shared    {} ({} bytes)", src.archive, bytes.len());
+        }
+        roots.push(dir);
+        added += 1;
+    }
+    Ok(added)
 }
 
 /// Find a `.SKN` under any of `roots` whose header id equals `want`.
@@ -1018,6 +1073,12 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     }
     if let Some(c) = &corpus {
         roots.push(c.clone());
+    } else {
+        // Models name shared skin/eye textures that live on the game disc, not in
+        // any item archive. Fetch the depot objects that bundle them.
+        if let Err(e) = add_shared_textures(&models, &mut roots, &base, &work) {
+            eprintln!("warning: shared textures unavailable: {e}");
+        }
     }
 
     // Resolution order: an explicit file, then a skeleton shipped inside the

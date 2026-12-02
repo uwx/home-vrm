@@ -644,14 +644,18 @@ though the asset pipeline does not.
 
 **The picker opens on a complete avatar.** Home's body is not one mesh: the head,
 the bare hands (which include the whole bare arm) and the bare feet are ordinary
-catalogue items, and the body is covered by the starting clothes. `/config`
-returns five defaults per gender, preselected on load:
+catalogue items, and the body is covered by the starting clothes. The defaults
+come from the game's own **rig objects** (`…00000010-00000000` male,
+`…00000010-00000001` female), whose `compulsory_components` and
+`custom_components` name the head and a default for every slot. `/config` returns
+them and the picker preselects them:
 
 | slot | male | female |
 |---|---|---|
 | Head | `…00090000` | `…01090000` |
+| Hair | `…00010001` Spiky | `…01010001` Ponytail |
 | Hands | `…00020000` Bare Hands | `…01020000` Bare Hands |
-| Feet | `…00050038` Bare Feet | `…01050055` Bare Feet |
+| Feet | `…00050000` Smart Shoes | `…01050002` Bar Shoes |
 | Tors | `…00030000` T-Shirt | `…01030009` T-Shirt |
 | Legs | `…00040000` Jeans | `…01040000` Blue Jeans |
 
@@ -666,12 +670,56 @@ filed under `FacialHair` (its model is `FEMALE01_HEAD`), so a female picker show
 no head and offered her face as "facial hair"; both heads are now `Head` and named
 "Default Head".
 
-**Known gap: the face is white.** The head's skin material is
-`format: generated, source: MaleHeadColour`: the game synthesised the face
-texture at runtime from skin tone and features, so no archive contains it. The
-head keeps its nose, ears and lips but has no eyes or brows and no skin tone. The
-hands and feet carry real skin textures. The head is also bound rigidly to the
-`Head` bone, so there is no jaw or eye movement yet.
+### The face
+
+The head object marks its skin colour map `format: generated, source:
+MaleHeadColour`, and the game's executable contains the machinery that fills it
+(`ActorGeneratedTexture`, `TexGen`, parameters `SkinTone`, `EyeColour`,
+`EyebrowColour`, `LipstickColour`, …). That is the player's *customised* face.
+For the **default** face nothing needs reversing: the head's MDL material still
+names the baked textures the engine overrides, and they are ordinary files.
+
+| material | named by the MDL | |
+|---|---|---|
+| skin | `male01_skin_head_white_c/n/s.dds`, `female01_skin_head_white_c/n/s.dds` | full face: skin tone, lips, lids, blush, ears |
+| eyes | `generic01_eye_browndark_c.dds` | iris |
+
+They live on the game disc, not in the head's archive, so `shared.rs` lists the
+smallest depot objects that happen to bundle each one (a male head-texture
+object, a female one, and an eye object; about 0.3–0.6 MB each). `build` notices
+which referenced textures nothing provides, fetches those archives once, and
+caches them under `out/depot/build/_shared/`. Texture lookup is by exact path
+first, then by case-insensitive file name across every root, which is also what
+makes Linux and macOS work (the depot is upper case, the MDL lower case).
+
+Verified: the baked map lands on the Home head mesh with every feature on its
+vertex, so the two share a UV layout.
+
+**What is still missing, and what the data says about it:**
+
+- **Male eyebrows.** The female map has thin brows painted in; the male map does
+  not, because the game composites them from `Male01_Eyebrows_{Thin,Mono,Medium,
+  Thick}_lod{1,2,3}.agf`. AGF is a texture, not geometry: `AGF\0`, width, height,
+  a 256-entry greyscale palette, then compressed indices, an alpha mask in the
+  head's UV space to be tinted by the brow colour. The format is not decoded yet.
+- **Skin tones.** Baked maps exist for WHITE, GREY, BLACK, LATINO/LATINA and ASIAN
+  (3–4 MB objects), so a tone picker needs no compositor, only more entries in
+  `shared.rs`.
+- **Face shape.** It is driven by a control rig (`atg_fa_ctrl_*`: ethnicity
+  blends, jaw, brows, nose…), not by the mesh. The default is the raw mesh.
+- **Item colours.** Some item textures are also variants (`…_tshirt_fro_c`,
+  `…_ponytight_gripband_c`); those still report as missing, and hair renders grey
+  because its tint is `HairStyleColour`.
+
+The head is bound to the body skeleton through the engine's own bone mapping (the
+head rig's `mapping_bones`: `Spine3`, `Neck`, `Neck1`, `Head`, shoulders), so the
+neck keeps deforming with the head. There is no jaw or eye movement yet.
+
+**Head alignment.** The male head rig's root is already rotated by the body's
+`Spine3` pitch, and the earlier rigid attach by `Spine3` rotated it a second time:
+the male head sat pitched up and about 3 cm too far back (nose tip z 0.114 →
+0.145 once corrected). The female rig has no root rotation, so the old attach
+happened to be right for her and her head is unchanged.
 
 **Selection builds immediately.** There is no separate Build step: a pick or
 unpick debounces 350 ms and rebuilds, with a dirty flag so a second change during

@@ -364,24 +364,33 @@ fn head_item_attaches_to_the_head_bone() {
 
     // It now belongs to the body rig.
     assert_eq!(attached.skeleton_id, body_rig.avatar_id);
-    let head_index = body_rig.index_of("Head").unwrap() as f32;
+    let head_index = body_rig.index_of("Head").unwrap();
 
     let spine3_y = body_pose.bones[body_rig.index_of("Spine3").unwrap()].pos[1];
     let mut count = 0usize;
     let mut min_y = f32::INFINITY;
     let mut max_y = f32::NEG_INFINITY;
+    let (mut on_head, mut verts) = (0usize, 0usize);
     for e in &attached.elements {
-        // Every vertex is rigidly bound to Head.
+        // Head-rig bones are remapped onto body bones by name, so every index, used
+        // or not, must name a bone that exists in the body skin, and the weights
+        // must still sum to one.
         let ji = e.stream(mdl::attr::BLEND_INDICES).unwrap();
         for v in &ji.data {
-            assert_eq!(*v, head_index, "vertex not bound to Head");
+            assert!((*v as usize) < body_rig.len(), "index {v} is not a body bone");
         }
         let wi = e.stream(mdl::attr::BLEND_WEIGHTS).unwrap();
         let c = wi.components_per_vertex();
-        for chunk in wi.data.chunks_exact(c) {
-            assert!((chunk[0] - 1.0).abs() < 1e-6, "weight 0 is {}", chunk[0]);
-            for w in &chunk[1..] {
-                assert!(w.abs() < 1e-6, "extra weight {w}");
+        for (vi, chunk) in wi.data.chunks_exact(c).enumerate() {
+            let sum: f32 = chunk.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-4, "weights sum to {sum}");
+            // A hat is skull-rigid: its heaviest bone should be Head.
+            let heaviest = (0..c)
+                .max_by(|a, b| chunk[*a].partial_cmp(&chunk[*b]).unwrap())
+                .unwrap();
+            verts += 1;
+            if ji.data[vi * 4 + heaviest] as usize == head_index {
+                on_head += 1;
             }
         }
         // Positions are in body model space: above the chest, near the head.
@@ -394,6 +403,12 @@ fn head_item_attaches_to_the_head_bone() {
     }
 
     assert!(count > 0);
+    let frac = on_head as f32 / verts as f32;
+    assert!(
+        frac > 0.9,
+        "only {:.0}% of hat vertices are mostly weighted to Head",
+        frac * 100.0
+    );
     assert!(
         min_y > spine3_y,
         "hat lowest point {min_y} should be above Spine3 at {spine3_y}"

@@ -139,13 +139,16 @@ pub fn parse_names(text: &str) -> std::collections::HashMap<String, NameEntry> {
     out
 }
 
-/// The parts a Home avatar always wore, as catalogue uuids.
+/// The parts a Home avatar starts with, as catalogue uuids.
 ///
-/// Only the head and the bare hands/feet exist as standalone skin meshes. There
-/// is no bare torso or legs: Home covered the body with its starting clothes, so
-/// the defaults for those two slots are that wardrobe (T-Shirt, Jeans).
+/// Taken from the rig objects (`…00000010-00000000` male, `…00000010-00000001`
+/// female), whose `compulsory_components` and `custom_components` name the head
+/// and a default for each slot. Only the head and the bare hands/feet exist as
+/// standalone skin meshes; there is no bare torso or legs, so Home's own default
+/// for those slots is the starting clothes (T-Shirt, Jeans).
 pub struct DefaultParts {
     pub head: &'static str,
+    pub hair: &'static str,
     pub hands: &'static str,
     pub feet: &'static str,
     pub torso: &'static str,
@@ -153,23 +156,25 @@ pub struct DefaultParts {
 }
 
 impl DefaultParts {
-    pub fn all(&self) -> [&'static str; 5] {
-        [self.head, self.hands, self.feet, self.torso, self.legs]
+    pub fn all(&self) -> [&'static str; 6] {
+        [self.head, self.hair, self.hands, self.feet, self.torso, self.legs]
     }
 }
 
 pub const DEFAULT_MALE: DefaultParts = DefaultParts {
     head: "00000000-00000000-00000000-00090000",
+    hair: "00000000-00000000-00000000-00010001",
     hands: "00000000-00000000-00000000-00020000",
-    feet: "00000000-00000000-00000000-00050038",
+    feet: "00000000-00000000-00000000-00050000",
     torso: "00000000-00000000-00000000-00030000",
     legs: "00000000-00000000-00000000-00040000",
 };
 
 pub const DEFAULT_FEMALE: DefaultParts = DefaultParts {
     head: "00000000-00000000-00000000-01090000",
+    hair: "00000000-00000000-00000000-01010001",
     hands: "00000000-00000000-00000000-01020000",
-    feet: "00000000-00000000-00000000-01050055",
+    feet: "00000000-00000000-00000000-01050002",
     torso: "00000000-00000000-00000000-01030009",
     legs: "00000000-00000000-00000000-01040000",
 };
@@ -662,13 +667,13 @@ mod tests {
     }
 
     #[test]
-    fn default_parts_cover_five_distinct_slots_per_gender() {
+    fn default_parts_cover_six_distinct_slots_per_gender() {
         for g in [crate::rig::Gender::Male, crate::rig::Gender::Female] {
             let d = defaults_for(g).all();
             let mut u: Vec<&str> = d.to_vec();
             u.sort_unstable();
             u.dedup();
-            assert_eq!(u.len(), 5, "defaults must be distinct: {d:?}");
+            assert_eq!(u.len(), 6, "defaults must be distinct: {d:?}");
         }
         // The two genders share no default.
         for m in DEFAULT_MALE.all() {
