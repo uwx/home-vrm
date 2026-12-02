@@ -504,7 +504,14 @@ pub fn build_full(
     }
 
     let mesh_node = nodes.iter().filter(|n| !n.starts_with("__SKIN__")).count();
-    nodes.push(r#"{"mesh":0}"#.to_string());
+    // A mesh node must *reference* the skin, otherwise the mesh is unskinned and
+    // importers bind nothing: glTF declares `skins` globally but skinning only
+    // applies to nodes that name one.
+    if has_skin {
+        nodes.push(r#"{"mesh":0,"skin":0}"#.to_string());
+    } else {
+        nodes.push(r#"{"mesh":0}"#.to_string());
+    }
     scene_root.push(mesh_node.to_string());
 
     let skin = if has_skin {

@@ -265,6 +265,52 @@ Verified on the exported file's own node graph: `hips → Pelvis (node 1)`, and 
 of `spine`, `chest`, `upperChest`, `neck`, `head`, limbs and fingers resolve to
 their required ancestors. Zero violations.
 
+## External validation (Blender + VRM Add-on)
+
+`tools/validate_vrm_blender.py` runs headlessly:
+
+```sh
+blender --background --factory-startup --python tools/validate_vrm_blender.py -- \
+  out/outfit.vrm out/vrmtool/VRM_Addon_for_Blender-release --json out/validate.json
+```
+
+Blender 4.1.1 + VRM Add-on 4.10.5 imports the outfit with **no errors**:
+
+| check | result |
+|---|---|
+| armature | 81 bones, all deform |
+| mesh | 6,440 verts, 7 materials, parented to armature |
+| armature modifier / vertex groups | present / 81 |
+| T-pose | left and right hand dy = 0.0, outboard 0.5617, mirrored |
+| `VRMC_vrm` humanoid | **52 of 55 slots assigned**, names correct |
+
+The assigned mapping, read back from the addon's own data:
+
+```
+hips -> Pelvis      spine -> Spine     chest -> Spine2    upperChest -> Spine3
+neck -> Neck1       head -> Head       leftUpperArm -> LeftArm
+leftHand -> LeftHand  leftThumbMetacarpal -> LeftThumb1  leftLittleDistal -> LeftPinky3
+```
+
+### The bug this found
+
+The first import produced an **unskinned** mesh: `has_armature_modifier: false`,
+`vertex_groups: 0`. The GLB declared `skins` but the mesh node never referenced
+one — `{"mesh":0}` instead of `{"mesh":0,"skin":0}`. glTF only skins nodes that
+name a skin, so every file was a static mesh next to a floating armature.
+
+No internal check caught this: the geometry, the inverse-bind matrices and the
+T-pose assertions were all correct, and our own renderer applies no skinning, so
+it drew bind-pose vertices and looked fine. This is precisely the failure mode a
+self-check cannot see.
+
+### On the 52 "Duplicated VRM0 bone" warnings
+
+The addon logs 52 of these — one per humanoid bone. It is a quirk of its VRM0
+compatibility shim, not a defect in the file: **exporting from the addon and
+re-importing its own output produces the identical 52 warnings** with the same
+52/55 assignment. Control experiment, not an assumption.
+
 ## Verification
 
 Every layer is checked against an independent implementation or by round-tripping

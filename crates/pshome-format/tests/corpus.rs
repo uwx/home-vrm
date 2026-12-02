@@ -354,6 +354,13 @@ fn glb_export_is_well_formed() {
     // Spot-check the structural claims that make it loadable.
     assert!(json.contains(r#""skins":[{"joints":["#));
     assert!(json.contains(r#""inverseBindMatrices":"#));
+    // The mesh node must reference the skin. Declaring `skins` is not enough:
+    // glTF only skins nodes that name one, and without this Blender imports a
+    // static mesh bound to nothing.
+    assert!(
+        json.contains(r#""mesh":0,"skin":0"#),
+        "mesh node must reference the skin"
+    );
     assert!(json.contains(r#""JOINTS_0":"#));
     assert!(json.contains(r#""WEIGHTS_0":"#));
     assert!(json.contains(r#""TEXCOORD_0":"#));
