@@ -82,6 +82,10 @@ pub struct Item {
     pub rigs: Vec<String>,
     /// Display name from `<tags lang="…">`.
     pub tags: String,
+    /// Proper name from psho.me's index, when supplied.
+    pub name: String,
+    /// Content author from psho.me's index, when supplied.
+    pub maker: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -89,6 +93,63 @@ pub struct Catalogue {
     pub items: Vec<Item>,
     /// Slot tokens that did not map to a canonical slot.
     pub unknown_slots: Vec<String>,
+}
+
+/// One entry from psho.me's item index.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NameEntry {
+    pub name: String,
+    pub maker: String,
+}
+
+/// Parse psho.me's `All_Items.xml`. Despite the extension it is pipe-delimited:
+///
+/// ```text
+/// uuid|nameKey|descKey|Name|Description|Category|Maker|HDK|Reward|Res:N
+/// ```
+///
+/// Keys are upper-cased because the catalogue and this index disagree on case.
+pub fn parse_names(text: &str) -> std::collections::HashMap<String, NameEntry> {
+    let mut out = std::collections::HashMap::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('|').collect();
+        if parts.len() < 7 {
+            continue;
+        }
+        let uuid = parts[0].trim().to_ascii_uppercase();
+        if uuid.eq_ignore_ascii_case("UUID") {
+            continue; // header row
+        }
+        let name = parts[3].trim();
+        if uuid.is_empty() || name.is_empty() {
+            continue;
+        }
+        // A name may exist in several category files; keep the first.
+        out.entry(uuid).or_insert_with(|| NameEntry {
+            name: name.to_string(),
+            maker: parts[6].trim().to_string(),
+        });
+    }
+    out
+}
+
+impl Catalogue {
+    /// Fill `name`/`maker` from a psho.me index. Untouched items keep their tag.
+    pub fn apply_names(&mut self, names: &std::collections::HashMap<String, NameEntry>) -> usize {
+        let mut filled = 0;
+        for item in &mut self.items {
+            if let Some(e) = names.get(&item.uuid.to_ascii_uppercase()) {
+                item.name = e.name.clone();
+                item.maker = e.maker.clone();
+                filled += 1;
+            }
+        }
+        filled
+    }
 }
 
 pub fn parse(xml: &str) -> Result<Catalogue, String> {
@@ -326,13 +387,15 @@ impl Catalogue {
                 None => "\"zips\": []".to_string(),
             };
             s.push_str(&format!(
-                "    {{\"uuid\": \"{}\", \"category\": \"{}\", \"slots\": [{}], \"rigs\": [{}], {}, \"tags\": \"{}\"}}{}\n",
+                "    {{\"uuid\": \"{}\", \"category\": \"{}\", \"slots\": [{}], \"rigs\": [{}], {}, \"tags\": \"{}\", \"name\": \"{}\", \"maker\": \"{}\"}}{}\n",
                 esc(&i.uuid),
                 esc(&i.category),
                 slots.join(", "),
                 rigs.join(", "),
                 archives,
                 esc(&i.tags),
+                esc(&i.name),
+                esc(&i.maker),
                 if n + 1 == self.items.len() { "" } else { "," }
             ));
         }
@@ -525,6 +588,42 @@ mod tests {
         </objectdef>"#;
         let c = parse(xml).unwrap();
         assert_eq!(c.items[0].tags, "Colour");
+    }
+
+    #[test]
+    fn parse_names_reads_the_pipe_format() {
+        let text = "\
+uuid|kName|kDesc|Name|Desc|Category|Maker|HDK|RWRD|Res:6\n\
+00000000-00000000-00000000-00010001|kName|kDesc|Spiky Hair|A spiky do.|Clothing/Male/Hair|Granzella Inc.|HDK_1.70|NOT-RWRD|Res:6\n\
+bad line without pipes\n";
+        let idx = parse_names(text);
+        assert_eq!(idx.len(), 1);
+        let e = idx.get("00000000-00000000-00000000-00010001").unwrap();
+        assert_eq!(e.name, "Spiky Hair");
+        assert_eq!(e.maker, "Granzella Inc.");
+    }
+
+    #[test]
+    fn apply_names_is_case_insensitive_and_keeps_tags() {
+        let mut c = parse(SAMPLE).unwrap();
+        let idx = parse_names(
+            "00000000-00000000-00000000-00010001|kName|kDesc|Spiky Hair||x|Maker A||||\n",
+        );
+        let filled = c.apply_names(&idx);
+        assert_eq!(filled, 1);
+        let it = c.items.iter().find(|i| i.uuid.ends_with("00010001")).unwrap();
+        assert_eq!(it.name, "Spiky Hair");
+        assert_eq!(it.maker, "Maker A");
+        // The catalogue tag is untouched; the UI prefers the proper name.
+        assert_eq!(it.tags, "Spiky");
+    }
+
+    #[test]
+    fn json_always_carries_name_and_maker() {
+        let c = parse(SAMPLE).unwrap();
+        let j = c.to_json();
+        assert!(j.contains("\"name\": \"\""), "unfilled names are still emitted");
+        assert!(j.contains("\"maker\": \"\""));
     }
 
     #[test]

@@ -1321,11 +1321,13 @@ fn build_manifest(args: &[String]) -> ExitCode {
     let mut path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut zip_log: Option<PathBuf> = None;
+    let mut names: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "-o" | "--out" => out = it.next().map(PathBuf::from),
             "--zip-log" => zip_log = it.next().map(PathBuf::from),
+            "--names" => names = it.next().map(PathBuf::from),
             "-h" | "--help" => usage(),
             s if s.starts_with('-') => {
                 eprintln!("unknown flag {s}");
@@ -1335,7 +1337,10 @@ fn build_manifest(args: &[String]) -> ExitCode {
         }
     }
     let (Some(path), Some(out)) = (path, out) else {
-        eprintln!("usage: pshome-cli manifest <OBJECTCATALOGUE.xml> -o <manifest.json>");
+        eprintln!(
+            "usage: pshome-cli manifest <OBJECTCATALOGUE.xml> -o <manifest.json> \
+             [--zip-log log.txt] [--names All_Items.xml]"
+        );
         return ExitCode::from(2);
     };
 
@@ -1346,13 +1351,31 @@ fn build_manifest(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let cat = match catalogue::parse(&xml) {
+    let mut cat = match catalogue::parse(&xml) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
+
+    if let Some(p) = &names {
+        let text = match std::fs::read_to_string(p) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let idx = catalogue::parse_names(&text);
+        let filled = cat.apply_names(&idx);
+        println!(
+            "names     {} indexed, {} items filled ({:.1}%)",
+            idx.len(),
+            filled,
+            100.0 * filled as f64 / cat.items.len().max(1) as f64
+        );
+    }
 
     let zips = match &zip_log {
         Some(p) => match std::fs::read(p) {

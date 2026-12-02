@@ -34,6 +34,9 @@
   .item:hover{background:#1f232a}
   .item[aria-selected="true"]{background:#1b2b42;box-shadow:inset 3px 0 var(--accent)}
   .item[data-disabled="1"]{opacity:.4;cursor:not-allowed}
+  .thumbwrap{position:relative;width:38px;height:38px;flex:0 0 38px;border:1px solid #22262e;border-radius:5px;background:#11141a;overflow:hidden}
+  .thumbwrap span{position:absolute;inset:0;display:grid;place-content:center;font-size:13px;color:#4a5262}
+  .thumbwrap img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#11141a}
   .item .tag{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .item .slots{font-size:11px;color:var(--muted);white-space:nowrap}
   #main{display:grid;grid-template-rows:auto 1fr;min-height:0}
@@ -72,7 +75,7 @@
     <div id="selected"><span class="meta" style="color:var(--muted);font-size:12px">Pick clothing on the left. Items that claim the same slot replace each other.</span></div>
     <div id="stage">
       <div id="view"></div>
-      <div id="empty">no avatar yet</div>
+      <div id="empty">pick clothing on the left, then press <b>Build VRM</b></div>
       <div id="status"></div>
     </div>
   </main>
@@ -197,6 +200,9 @@ function renderChips() {
 function slotsOf(item) { return item.slots || []; }
 function conflict(a, b) { return slotsOf(a).some(s => slotsOf(b).includes(s)); }
 
+/** psho.me's proper name, else the catalogue tag, else the internal filename. */
+function displayName(item) { return item.name || item.tags || item.uuid; }
+
 function toggle(item) {
   const at = state.selected.findIndex(x => x.uuid === item.uuid);
   if (at >= 0) state.selected.splice(at, 1);
@@ -207,6 +213,7 @@ function toggle(item) {
   }
   renderSelected();
   syncRows();
+  scheduleBuild();
 }
 
 function syncRows() {
@@ -229,7 +236,7 @@ function renderSelected() {
     const pill = document.createElement('span');
     pill.className = 'pill';
     const b = document.createElement('b'); b.textContent = slotsOf(it).join('+');
-    const t = document.createElement('span'); t.textContent = it.tags || it.uuid;
+    const t = document.createElement('span'); t.textContent = displayName(it);
     t.onclick = () => toggle(it);
     t.title = 'remove';
     pill.append(b, t);
@@ -254,9 +261,23 @@ function render() {
     row.className = 'item';
     row.dataset.uuid = i.uuid;
     row.setAttribute('aria-selected', String(state.selected.some(x => x.uuid === i.uuid)));
-    const t = document.createElement('div'); t.className = 'tag'; t.textContent = i.tags || i.uuid;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'thumbwrap';
+    const fb = document.createElement('span');
+    fb.textContent = (slotsOf(i)[0] || '?')[0].toUpperCase();
+    const img = document.createElement('img');
+    img.className = 'thumb';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = '';
+    img.src = `https://psho.me/OBJECTS/${i.uuid}/ITEM.PNG`;
+    img.onerror = () => img.remove();
+    wrap.append(fb, img);
+
+    const t = document.createElement('div'); t.className = 'tag'; t.textContent = displayName(i);
     const s = document.createElement('div'); s.className = 'slots'; s.textContent = slotsOf(i).join(' ');
-    row.append(t, s);
+    row.append(wrap, t, s);
     row.onclick = () => toggle(i);
     frag.appendChild(row);
   }
@@ -271,14 +292,48 @@ function render() {
 }
 
 // --- build ----------------------------------------------------------------
-$('#search').addEventListener('input', (e) => { state.query = e.target.value; render(); });
-$('#allg').addEventListener('change', (e) => { state.allGenders = e.target.checked; renderChips(); render(); });
-$('#clear').onclick = () => { state.selected = []; render(); renderSelected(); };
-$('#build').onclick = async () => {
+let buildTimer = null;
+let building = false;
+let dirty = false;
+
+/** Selection changes rebuild automatically; debounce so clicking through items
+ *  does not queue a build per click. */
+function scheduleBuild(delay = 350) {
+  clearTimeout(buildTimer);
+  buildTimer = setTimeout(() => { buildTimer = null; runBuild(); }, delay);
+}
+
+function loadModel(url) {
+  return new Promise((resolve, reject) => {
+    new GLTFLoader().load(url, (gltf) => {
+      const root = gltf.scene;
+      root.traverse(o => { if (o.isMesh) o.frustumCulled = false; });
+      if (model) scene.remove(model);
+      model = root;
+      scene.add(model);
+      frame(model);
+      $('#empty').style.display = 'none';
+      resolve();
+    }, undefined, reject);
+  });
+}
+
+function clearPreview() {
+  if (model) { scene.remove(model); model = null; }
+  $('#empty').style.display = '';
   const status = $('#status');
   status.className = '';
-  status.textContent = 'fetching and building… (first build downloads a few MB)';
-  $('#build').disabled = true;
+  status.textContent = '';
+}
+
+async function runBuild() {
+  if (building) { dirty = true; return; }
+  if (!state.selected.length) { clearPreview(); return; }
+  building = true;
+  dirty = false;
+  const status = $('#status');
+  status.className = '';
+  status.textContent = 'building…';
   try {
     const res = await fetch('/build', {
       method: 'POST',
@@ -291,27 +346,22 @@ $('#build').onclick = async () => {
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || ('build ' + res.status));
     const url = body.url + '?v=' + Date.now();
-    new GLTFLoader().load(url, (gltf) => {
-      const root = gltf.scene;
-      root.traverse(o => { if (o.isMesh) { o.frustumCulled = false; } });
-      if (model) scene.remove(model);
-      model = root;
-      scene.add(model);
-      frame(model);
-      $('#empty').style.display = 'none';
-      status.className = 'ok';
-      status.innerHTML = 'built · <a style="color:var(--accent)" href="' + url + '" download>download .vrm</a>';
-    }, undefined, (e) => {
-      status.className = 'err';
-      status.textContent = 'GLB load failed: ' + (e && e.message ? e.message : e);
-    });
+    await loadModel(url);
+    status.className = 'ok';
+    status.innerHTML = 'built · <a style="color:var(--accent)" href="' + url + '" download>download .vrm</a>';
   } catch (e) {
     status.className = 'err';
     status.textContent = 'build failed: ' + e.message;
   } finally {
-    $('#build').disabled = state.selected.length === 0;
+    building = false;
+    if (dirty) { dirty = false; runBuild(); }
   }
-};
+}
+
+$('#search').addEventListener('input', (e) => { state.query = e.target.value; render(); });
+$('#allg').addEventListener('change', (e) => { state.allGenders = e.target.checked; renderChips(); render(); });
+$('#clear').onclick = () => { state.selected = []; render(); renderSelected(); clearPreview(); };
+$('#build').onclick = () => runBuild();
 
 load().catch(e => {
   $('#count').textContent = 'failed to load manifest';

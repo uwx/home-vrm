@@ -552,6 +552,8 @@ cargo run -- vrm path/to/FILE.MDL --skn FILE.SKN -o out.vrm \
              --corpus USRDIR --name "Casino Hostess"          # VRM 1.0
 cargo run -- outfit torso.mdl legs.mdl feet.mdl --skn rig.skn \
              -o outfit.vrm --corpus USRDIR                    # assembled outfit
+cargo run -- manifest OBJECTCATALOGUE.xml --zip-log log.txt \
+             --names All_Items.xml -o out/manifest.json       # catalogue index
 cargo run -- depot 00000000-00000000-00000000-00010001 \
              -o out/depot/hair                                # fetch + unpack one item
 cargo run -- build 00000000-00000000-00000000-00030000,00000000-00000000-00000000-00010025 \
@@ -633,6 +635,18 @@ preview is `GLTFLoader` on the produced GLB — no VRM-specific viewer needed to
 geometry, since a VRM is a skinned GLB. three.js is loaded from unpkg, so the page
 needs network access even though the asset pipeline does not.
 
+**Selection builds immediately.** There is no separate Build step: a pick or
+unpick debounces 350 ms and rebuilds, with a dirty flag so a second change during
+a build re-runs once it finishes. The button remains for a manual retry.
+
+**Names and previews come from psho.me.** The catalogue's `<tags>` only covers
+97% of clothing and leaves the rest showing internal filenames. `manifest
+--names` merges psho.me's pipe-delimited `All_Items.xml`, which indexes 66,678
+uuids — 13,879 of our 14,340 items (96.8%), 9,701 of 9,876 clothing (98.2%) — and
+adds the content author too. Thumbnails are `https://psho.me/OBJECTS/<uuid>/
+ITEM.PNG` (640×640), loaded lazily per row with the slot's initial as a fallback
+if the image is missing.
+
 Two catalogue details the picker depends on:
 
 - **Display names are English.** `<tags>` repeats once per locale and the parser
@@ -667,13 +681,16 @@ invisible, so correctness is checked against external oracles — structure agai
 the glTF spec, and geometry by rendering the *exported* GLB and comparing it to
 the source mesh.
 
+## License
+
+MIT — see `LICENSE`. The four embedded skeletons are the only game data in the
+repository; meshes and textures are fetched at build time and never redistributed.
+
 ## Next
 
-1. **MToon materials** (`VRMC_materials_mtoon`) so the outfit reads correctly in
-   VRM viewers instead of flat PBR.
-2. **Catalogue manifest** from `OBJECTCATALOGUES` + `OBJECTS-MAPPED/ARCHIVE`, with
-   the 14 clothing slots and the multi-slot conflict rules.
-3. **Outfit assembly**: merge several item MDLs (torso + legs + feet + hands +
-   hair) into one skinned mesh, resolving per-slot coverage.
-4. Optional: weight repair for the shoulder region, or per-item weight blending
-   targeted at the arm chain.
+1. **Manifest bootstrap**: fetch the catalogue XML and archive log from the depot
+   on first run, so `serve` needs no arguments and no local files.
+2. **Body requirement**: refuse to export a torso with no body mesh, which is
+   valid but renders an invisible avatar.
+3. Weight repair for the shoulder band (76 of 144 vertices sit on clavicle
+   influences) if the deltoid fold ever becomes objectionable.
