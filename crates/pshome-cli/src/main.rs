@@ -427,10 +427,12 @@ fn finish_export(
 fn build_manifest(args: &[String]) -> ExitCode {
     let mut path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
+    let mut zip_log: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "-o" | "--out" => out = it.next().map(PathBuf::from),
+            "--zip-log" => zip_log = it.next().map(PathBuf::from),
             "-h" | "--help" => usage(),
             s if s.starts_with('-') => {
                 eprintln!("unknown flag {s}");
@@ -459,7 +461,22 @@ fn build_manifest(args: &[String]) -> ExitCode {
         }
     };
 
-    let json = cat.to_json();
+    let zips = match &zip_log {
+        Some(p) => match std::fs::read(p) {
+            Ok(b) => {
+                let idx = catalogue::parse_zip_log(&String::from_utf8_lossy(&b));
+                println!("zip index {} archives, {} uuids", idx.len(), idx.by_uuid.len());
+                Some(idx)
+            }
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+
+    let json = cat.to_json_with(zips.as_ref());
     if let Err(e) = std::fs::write(&out, &json) {
         eprintln!("cannot write {}: {e}", out.display());
         return ExitCode::FAILURE;
@@ -468,6 +485,19 @@ fn build_manifest(args: &[String]) -> ExitCode {
     let clothing = cat.items.iter().filter(|i| i.category == "clothing").count();
     println!("wrote     {} ({} bytes)", out.display(), json.len());
     println!("objects   {} total, {} clothing", cat.items.len(), clothing);
+    if let Some(z) = &zips {
+        let clo_with = cat
+            .items
+            .iter()
+            .filter(|i| i.category == "clothing" && z.get(&i.uuid).is_some())
+            .count();
+        println!(
+            "assets    {}/{} clothing have an archive ({:.1}%)",
+            clo_with,
+            clothing,
+            100.0 * clo_with as f64 / clothing.max(1) as f64
+        );
+    }
     print!("categories");
     for (k, v) in cat.by_category().iter().take(8) {
         print!(" {k}={v}");
