@@ -163,12 +163,53 @@ pub const HEAD_FEMALE_BONES: [(&str, i16); 92] = [
     ("RightShoulder", 0), ("RightArm", 90),
 ];
 
+/// Male head aux rig, from `Male01_Head.ma`. 93 joints: the female set plus
+/// `jawPivotJ_lod2`, which is why the male head skeleton id has 93 bones.
+pub const HEAD_MALE_BONES: [(&str, i16); 93] = [
+    ("Spine3", -1), ("Neck", 0), ("Neck1", 1),
+    ("Head", 2), ("Head_length", 3), ("HeadNull", 4),
+    ("Head_Scale", 4), ("NULL", 6), ("FACE_scale_cleaner", 7),
+    ("FACE_scale_mod", 8), ("FACE_doublechin_cleaner", 9), ("FACE_doublechin_mod", 10),
+    ("FACE_left_cheek_cleaner", 9), ("FACE_left_cheek_shift_compensate", 12), ("FACE_left_cheek_mod", 13),
+    ("FACE_right_cheek_cleaner", 9), ("FACE_right_cheek_shift_compensate", 15), ("FACE_right_cheek_mod", 16),
+    ("FACE_left_brow_cleaner", 9), ("FACE_left_brow_shift_compensate", 18), ("FACE_left_brow_socket_shift", 19),
+    ("FACE_left_brow_mod", 20), ("FACE_right_brow_cleaner", 9), ("FACE_right_brow_shift_compensate", 22),
+    ("FACE_right_brow_socket_shift", 23), ("FACE_right_brow_mod", 24), ("FACE_lips_cleaner", 9),
+    ("FACE_lips_mod", 26), ("FACE_jowl_cleaner", 9), ("FACE_jowl_mod", 28),
+    ("FACE_chin_cleaner", 9), ("FACE_chin_mod", 30), ("FACE_nose_position_cleaner", 9),
+    ("FACE_nose_position_mod", 32), ("FACE_nosetip_cleaner", 33), ("FACE_nosetip_mod", 34),
+    ("FACE_bridge_cleaner", 33), ("FACE_bridge_mod", 36), ("FACE_noseflare_cleaner", 33),
+    ("FACE_noseflare_mod", 38), ("FACE_filler_cleaner", 9), ("FACE_filler_mod", 40),
+    ("FACE_mid_brow_cleaner", 9), ("FACE_mid_brow_shift_compensate", 42), ("FACE_mid_brow_mod", 43),
+    ("Glasses_compensate", 9), ("FACE_skull_cleaner", 7), ("FACE_skull_scale", 46),
+    ("FACE_skull_mod", 47), ("FACE_right_ear_cleaner", 47), ("FACE_right_ear_jug_mod", 49),
+    ("FACE_right_ear_mod", 50), ("FACE_left_ear_cleaner", 47), ("FACE_left_ear_jug_mod", 52),
+    ("FACE_left_ear_mod", 53), ("FACE_left_eyesocket_cleaner", 7), ("FACE_left_eyesocket_mod", 55),
+    ("FACE_left_eyesocket_jnt", 56), ("FACE_left_eye", 56), ("FACE_right_eyesocket_cleaner", 7),
+    ("FACE_right_eyesocket_mod", 59), ("FACE_right_eyesocket_jnt", 60), ("FACE_right_eye", 60),
+    ("ACCESSORY_cleaner", 7), ("ACCESSORY", 63), ("ACCESSORY_ROTATION_X_cleaner", 64),
+    ("ACCESSORY_ROTATION_X", 65), ("ACCESSORY_left_mod_cleaner", 66), ("ACCESSORY_left_mod", 67),
+    ("ACCESSORY_right_mod_cleaner", 66), ("ACCESSORY_right_mod", 69), ("ACCESSORY_SHIFT_XY", 65),
+    ("ACCESSORY_SCALE_Z", 71), ("ACCESSORY_shift_XYZ_cleaner", 72), ("ACCESSORY_shift_XYZ", 73),
+    ("ACCESSORY_bridge_cleaner", 74), ("ACCESSORY_bridge_mod", 75), ("Jaw_cleaner", 6),
+    ("MIDLOD_Jaw_Open", 77), ("TEETH_shift", 78), ("jawPivotJ_lod1", 79),
+    ("TONGUE_01", 80), ("TONGUE_02", 81), ("TONGUE_end", 82),
+    ("jawPivotJ_lod2", 79), ("Neck1_length", 2), ("Neck1_bloat", 85),
+    ("Neck_length", 1), ("Neck_bloat", 87), ("LeftShoulder", 0),
+    ("LeftArm", 89), ("RightShoulder", 0), ("RightArm", 91),
+];
+
 pub const FEMALE: Rig = Rig { gender: Gender::Female, bones: &FEMALE_BONES, avatar_id: 0x2DA3BC3F };
 pub const MALE: Rig = Rig { gender: Gender::Male, bones: &MALE_BONES, avatar_id: 0x51EC8E29 };
 pub const HEAD_FEMALE: Rig = Rig {
     gender: Gender::Female,
     bones: &HEAD_FEMALE_BONES,
     avatar_id: 0x8B2A7276,
+};
+pub const HEAD_MALE: Rig = Rig {
+    gender: Gender::Male,
+    bones: &HEAD_MALE_BONES,
+    avatar_id: 0xDE082E6B,
 };
 
 impl Rig {
@@ -181,7 +222,7 @@ impl Rig {
 
     /// Resolve the rig for an `SK08` skeleton id, or `None` if unknown.
     pub fn for_avatar_id(id: u32) -> Option<&'static Rig> {
-        [&FEMALE, &MALE, &HEAD_FEMALE]
+        [&FEMALE, &MALE, &HEAD_FEMALE, &HEAD_MALE]
             .into_iter()
             .find(|r| r.avatar_id == id)
     }
@@ -271,6 +312,22 @@ mod tests {
             assert!(HEAD_FEMALE.index_of(b).is_some(), "missing {b}");
         }
         assert_eq!(Rig::for_avatar_id(0x8B2A7276).unwrap().avatar_id, 0x8B2A7276);
+    }
+
+    #[test]
+    fn male_head_rig_is_well_formed() {
+        HEAD_MALE.validate().unwrap();
+        assert_eq!(HEAD_MALE.len(), 93);
+        assert_eq!(HEAD_MALE.bones[0].0, "Spine3");
+        assert!(HEAD_MALE.is_head_rig());
+        // The extra joint versus the female set.
+        assert!(HEAD_MALE.index_of("jawPivotJ_lod2").is_some());
+        assert!(HEAD_FEMALE.index_of("jawPivotJ_lod2").is_none());
+        assert_eq!(Rig::for_avatar_id(0xDE082E6B).unwrap().len(), 93);
+        // Both head rigs must expose the accessory controls hats weight to.
+        for rig in [&HEAD_FEMALE, &HEAD_MALE] {
+            assert!(rig.index_of("ACCESSORY").is_some());
+        }
     }
 
     #[test]
