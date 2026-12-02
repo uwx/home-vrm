@@ -472,8 +472,11 @@ fn find_files(root: &Path, pred: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     out
 }
 
-/// Fetch the shared-texture archives that the loaded models need but no fetched
-/// item provides, and add them as texture roots. Returns how many were added.
+/// Fetch the archives that the loaded models need but no fetched item provides,
+/// and add them as texture roots. Returns how many were added.
+///
+/// Two kinds: shared textures a material names (`shared::SOURCES`), and the masks
+/// of any face layer a skin texture gets (`face::LAYERS`, the male eyebrows).
 ///
 /// A failed download is not fatal to the build: the texture is then reported as
 /// missing like any other, and the avatar still exports.
@@ -485,32 +488,43 @@ fn add_shared_textures(
 ) -> Result<usize, String> {
     let index = textures::Index::new(roots.clone());
     let mut missing = std::collections::BTreeSet::<String>::new();
+    let mut archives: Vec<&'static str> = Vec::new();
     for m in models {
         for mat in &m.materials {
             for t in &mat.textures {
                 if index.path_for(&t.filename).is_none() {
                     missing.insert(t.filename.clone());
                 }
+                if let Some(layer) = pshome_format::face::layer_for(&t.filename) {
+                    if index.path_for(layer.agf).is_none() && !archives.contains(&layer.archive) {
+                        archives.push(layer.archive);
+                    }
+                }
             }
+        }
+    }
+    for src in pshome_format::shared::sources_for(missing.iter().map(String::as_str)) {
+        if !archives.contains(&src.archive) {
+            archives.push(src.archive);
         }
     }
 
     let mut added = 0;
-    for src in pshome_format::shared::sources_for(missing.iter().map(String::as_str)) {
-        let dir = work.join("_shared").join(src.archive);
+    for archive in archives {
+        let dir = work.join("_shared").join(archive);
         let cached = std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(false);
         if cached {
-            println!("  shared    {} (cached)", src.archive);
+            println!("  shared    {archive} (cached)");
         } else {
             let rel = format!(
                 "OBJECTS-MAPPED/ARCHIVE/{}/{}.zip",
-                src.archive.chars().next().unwrap_or('0'),
-                src.archive
+                archive.chars().next().unwrap_or('0'),
+                archive
             );
             let bytes = depot::fetch(base, &rel)?;
             std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
             depot::extract_all(&bytes, &dir)?;
-            println!("  shared    {} ({} bytes)", src.archive, bytes.len());
+            println!("  shared    {archive} ({} bytes)", bytes.len());
         }
         roots.push(dir);
         added += 1;
@@ -1073,9 +1087,14 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     }
     if let Some(c) = &corpus {
         roots.push(c.clone());
-    } else {
+    }
+    // Skeletons come from the items (or the corpus) only: the shared archives
+    // below are fetched for their textures and happen to bundle skeletons too.
+    let skeleton_roots = roots.clone();
+    if corpus.is_none() {
         // Models name shared skin/eye textures that live on the game disc, not in
-        // any item archive. Fetch the depot objects that bundle them.
+        // any item archive, and the face layers need their masks. Fetch the depot
+        // objects that bundle them.
         if let Err(e) = add_shared_textures(&models, &mut roots, &base, &work) {
             eprintln!("warning: shared textures unavailable: {e}");
         }
@@ -1101,7 +1120,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                 eprintln!("error: no body model among the given items");
                 return ExitCode::FAILURE;
             };
-            match find_skeleton(&roots, want) {
+            match find_skeleton(&skeleton_roots, want) {
                 Some((b, p)) => {
                     println!("skeleton  {} (shipped with the item)", p.display());
                     (b, p.display().to_string())
@@ -1149,7 +1168,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
             }
         },
         None => head_id.and_then(|id| {
-            find_skeleton(&roots, id)
+            find_skeleton(&skeleton_roots, id)
                 .map(|(b, p)| (b, format!("{} (shipped with the item)", p.display())))
                 .or_else(|| {
                     builtin::by_id(id).map(|b| (b.bytes.to_vec(), format!("built-in 0x{id:08X}")))

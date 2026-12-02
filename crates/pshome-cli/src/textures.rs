@@ -11,7 +11,7 @@ use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use pshome_format::{dds, png};
+use pshome_format::{agf, dds, face, png};
 
 pub struct Index {
     roots: Vec<PathBuf>,
@@ -40,10 +40,21 @@ impl Index {
         self.names().get(&base).cloned()
     }
 
-    /// Decode the texture to PNG.
+    /// Decode the texture to PNG, with any face layer the game would have added
+    /// (see `face::LAYERS`) painted on. A layer whose mask is absent or unreadable
+    /// is skipped, leaving the plain baked map.
     pub fn resolve(&self, name: &str) -> Option<Vec<u8>> {
         let bytes = std::fs::read(self.path_for(name)?).ok()?;
-        let img = dds::parse(&bytes).ok()?;
+        let mut img = dds::parse(&bytes).ok()?;
+        if let Some(layer) = face::layer_for(name) {
+            let mask = self
+                .path_for(layer.agf)
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| agf::parse(&b).ok());
+            if let Some(mask) = mask {
+                face::composite(&mut img.rgba, img.width as usize, img.height as usize, &mask, layer.colour, layer.opacity);
+            }
+        }
         Some(png::encode_rgba(img.width, img.height, &img.rgba))
     }
 

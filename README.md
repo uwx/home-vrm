@@ -695,13 +695,36 @@ makes Linux and macOS work (the depot is upper case, the MDL lower case).
 Verified: the baked map lands on the Home head mesh with every feature on its
 vertex, so the two share a UV layout.
 
-**What is still missing, and what the data says about it:**
+**Eyebrows.** The female map has thin brows painted in; the male map has none,
+because the game composited them at runtime from
+`Male01_Eyebrows_{Thin,Mono,Medium,Thick}_lod{1,2,3}.agf` in the male rig object
+(`…00000010-00000000`, under `CHARACTERS_V2/MALE/MALE01/HEAD/TEXGEN/`). `agf.rs`
+decodes them. AGF is a greyscale mask in the head's UV space, not geometry:
 
-- **Male eyebrows.** The female map has thin brows painted in; the male map does
-  not, because the game composites them from `Male01_Eyebrows_{Thin,Mono,Medium,
-  Thick}_lod{1,2,3}.agf`. AGF is a texture, not geometry: `AGF\0`, width, height,
-  a 256-entry greyscale palette, then compressed indices, an alpha mask in the
-  head's UV space to be tinted by the brow colour. The format is not decoded yet.
+```
+"AGF\0"  u32 width  u32 height  u32 palette count (256)      big-endian
+palette  count × [A R G B]       a greyscale ramp: 0 below index 56, up to 0xd0
+table    (height/4) × u16        byte size of each chunk, padded to 16 bytes
+chunks   each = 4 rows × width palette indices, PackBits-style:
+           high bit set  -> run of (b & 0x7f) copies of the next byte
+           otherwise     -> literal of b bytes
+         zero-padded to a multiple of 16
+```
+
+`LOD1` is 512×512, the same size as the head colour map, so the mask lands pixel
+for pixel (a smaller LOD is stretched). `face.rs` blends a tint over the skin
+map wherever the mask has coverage, and `build` does so when it resolves the male
+skin texture, fetching the rig archive (`…_T034`, about 2.4 MB, cached) for the
+masks. The female skin has no layer, so her baked brows are not doubled.
+
+What was recovered and what was chosen: the format, the mask, the four style
+names and the colour palette (each swatch is a dark and a light tone) are read
+from the data. The menus name no *default*, so the style ("Normal") and colour
+(the midpoint of the `browndark` swatch) are picked, in `face::LAYERS`. The
+game's exact blend of the two tones is not known.
+
+**Still missing:**
+
 - **Skin tones.** Baked maps exist for WHITE, GREY, BLACK, LATINO/LATINA and ASIAN
   (3–4 MB objects), so a tone picker needs no compositor, only more entries in
   `shared.rs`.
