@@ -209,9 +209,24 @@ fn tpose_raises_hands_to_shoulder_height() {
     let hand_r = t.pose.bones[rig.index_of("RightHand").unwrap()].pos;
     let arm_r = t.pose.bones[rig.index_of("RightArm").unwrap()].pos;
 
-    // Horizontal: hand at shoulder height, outboard of the shoulder joint.
-    assert!((hand_l[1] - arm_l[1]).abs() < 1e-3, "left hand y {} vs {}", hand_l[1], arm_l[1]);
-    assert!((hand_r[1] - arm_r[1]).abs() < 1e-3, "right hand y {} vs {}", hand_r[1], arm_r[1]);
+    // The spec's criterion is that the *upper arm* is horizontal. The hand sits
+    // a few millimetres lower because the elbow retains its natural bend.
+    let fore_l = t.pose.bones[rig.index_of("LeftForeArm").unwrap()].pos;
+    let fore_r = t.pose.bones[rig.index_of("RightForeArm").unwrap()].pos;
+    assert!(
+        (fore_l[1] - arm_l[1]).abs() < 1e-3,
+        "left upper arm not horizontal: {} vs {}",
+        fore_l[1],
+        arm_l[1]
+    );
+    assert!(
+        (fore_r[1] - arm_r[1]).abs() < 1e-3,
+        "right upper arm not horizontal: {} vs {}",
+        fore_r[1],
+        arm_r[1]
+    );
+    assert!((hand_l[1] - arm_l[1]).abs() < 0.02, "left hand droops {}", hand_l[1]);
+    assert!((hand_r[1] - arm_r[1]).abs() < 0.02, "right hand droops {}", hand_r[1]);
     assert!(hand_l[0] > arm_l[0] + 0.3, "left hand x {}", hand_l[0]);
     assert!(hand_r[0] < arm_r[0] - 0.3, "right hand x {}", hand_r[0]);
     // Mirror to within a millimetre.
@@ -318,6 +333,73 @@ fn vrm_json_parses_and_materials_are_lit() {
     for (name, bone) in hb.as_object().unwrap() {
         assert!(bone["node"].as_u64().is_some(), "{name} missing node index");
     }
+}
+
+const HAT_MDL: &str = "CHARACTERS_V2/FEMALE/FEMALE01/HAT/FEMALE01_HAT_GOLD_CAPTAINS_HAT_LOD1.MDL";
+const HEAD_SKN: &str =
+    "ENVIRONMENTS/LOCKWOOD_STORE/CHARACTER_ANIMS/FEMALE_HEAD_BASE.SKN";
+
+#[test]
+fn head_item_attaches_to_the_head_bone() {
+    let Some(root) = corpus() else { return };
+
+    let body_skn = std::fs::read(root.join(AVATAR_SKN)).unwrap();
+    let head_skn = std::fs::read(root.join(HEAD_SKN)).unwrap();
+    let hat = std::fs::read(root.join(HAT_MDL)).unwrap();
+
+    let body_rig = pshome_format::rig::Rig::for_avatar_id(0x2DA3BC3F).unwrap();
+    let body_sk = skn::parse_with_rig(&body_skn, body_rig).unwrap();
+    let body_pose = Pose::compose(&body_sk, body_rig);
+
+    let head_rig = pshome_format::rig::Rig::for_avatar_id(0x8B2A7276).unwrap();
+    assert!(head_rig.is_head_rig());
+    let head_sk = skn::parse_with_rig(&head_skn, head_rig).unwrap();
+
+    let hat_mdl = mdl::parse(&hat).unwrap();
+    assert_eq!(hat_mdl.skeleton_id, 0x8B2A7276);
+
+    let attached =
+        pshome_format::outfit::attach_head(&[hat_mdl], &head_sk, head_rig, &body_pose, body_rig)
+            .unwrap();
+
+    // It now belongs to the body rig.
+    assert_eq!(attached.skeleton_id, body_rig.avatar_id);
+    let head_index = body_rig.index_of("Head").unwrap() as f32;
+
+    let spine3_y = body_pose.bones[body_rig.index_of("Spine3").unwrap()].pos[1];
+    let mut count = 0usize;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for e in &attached.elements {
+        // Every vertex is rigidly bound to Head.
+        let ji = e.stream(mdl::attr::BLEND_INDICES).unwrap();
+        for v in &ji.data {
+            assert_eq!(*v, head_index, "vertex not bound to Head");
+        }
+        let wi = e.stream(mdl::attr::BLEND_WEIGHTS).unwrap();
+        let c = wi.components_per_vertex();
+        for chunk in wi.data.chunks_exact(c) {
+            assert!((chunk[0] - 1.0).abs() < 1e-6, "weight 0 is {}", chunk[0]);
+            for w in &chunk[1..] {
+                assert!(w.abs() < 1e-6, "extra weight {w}");
+            }
+        }
+        // Positions are in body model space: above the chest, near the head.
+        let pos = e.stream(mdl::attr::POSITION).unwrap();
+        for p in pos.data.chunks_exact(3) {
+            count += 1;
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+    }
+
+    assert!(count > 0);
+    assert!(
+        min_y > spine3_y,
+        "hat lowest point {min_y} should be above Spine3 at {spine3_y}"
+    );
+    // A hat sits around head height (1.6) and reaches past the crown.
+    assert!((1.5..2.0).contains(&max_y), "hat top at {max_y}");
 }
 
 #[test]

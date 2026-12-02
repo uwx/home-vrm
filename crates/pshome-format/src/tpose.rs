@@ -111,25 +111,56 @@ fn subtree(rig: &Rig, root: usize) -> Vec<usize> {
     (0..n).filter(|i| is_in[*i]).collect()
 }
 
-/// Raise the arms to horizontal. Returns `None` if the rig lacks arm bones.
+/// Which joint the arm is raised about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pivot {
+    /// Rotate `LeftArm`/`RightArm`. Anatomically standard, but PS Home weights
+    /// most of the sleeve to `LeftShoulder`/`Spine3`, so the sleeve stays behind
+    /// and the arm creases at the deltoid.
+    UpperArm,
+    /// Rotate the clavicle (`LeftShoulder`), carrying the sleeve with it. The
+    /// crease moves inside the torso where it is hidden.
+    Shoulder,
+}
+
+/// Raise the arms to horizontal using the default pivot.
 pub fn to_t_pose(sk: &Skeleton, rig: &Rig) -> Option<Tpose> {
+    to_t_pose_with(sk, rig, Pivot::Shoulder)
+}
+
+/// Raise the arms to horizontal about the chosen joint.
+/// Returns `None` if the rig lacks arm bones.
+pub fn to_t_pose_with(sk: &Skeleton, rig: &Rig, pivot: Pivot) -> Option<Tpose> {
     let arm_l = rig.index_of("LeftArm")?;
-    let hand_l = rig.index_of("LeftHand")?;
+    let fore_l = rig.index_of("LeftForeArm")?;
     let arm_r = rig.index_of("RightArm")?;
-    let hand_r = rig.index_of("RightHand")?;
+    let fore_r = rig.index_of("RightForeArm")?;
 
     let old = Pose::compose(sk, rig);
-    let left_bones = subtree(rig, arm_l);
-    let right_bones = subtree(rig, arm_r);
+    // Rotate the clavicle when asked, but still compute the angle from the arm.
+    let root_l = match pivot {
+        Pivot::UpperArm => arm_l,
+        Pivot::Shoulder => rig.parent(arm_l).unwrap_or(arm_l),
+    };
+    let root_r = match pivot {
+        Pivot::UpperArm => arm_r,
+        Pivot::Shoulder => rig.parent(arm_r).unwrap_or(arm_r),
+    };
+    let left_bones = subtree(rig, root_l);
+    let right_bones = subtree(rig, root_r);
 
     let mut new_sk = sk.clone();
 
+    // The spec's criterion is that the *upper arm* is horizontal, so the
+    // rotation is derived from arm->forearm, not arm->hand. Using the hand
+    // leaves the upper arm tilted while forcing the whole limb level.
     let apply_side = |arm: usize,
-                      hand: usize,
+                      fore: usize,
+                      root: usize,
                       new_sk: &mut Skeleton|
      -> Option<([[f32; 4]; 4], f32)> {
-        let pivot = old.bones[arm].pos;
-        let dir = normalize(sub(old.bones[hand].pos, pivot))?;
+        let pivot = old.bones[root].pos;
+        let dir = normalize(sub(old.bones[fore].pos, old.bones[arm].pos))?;
         // Left arm points to +X, right arm to -X.
         let target = if rig.name(arm).starts_with("Left") { [1.0, 0.0, 0.0] } else { [-1.0, 0.0, 0.0] };
         let (r, angle) = rotation_between(dir, target);
@@ -138,7 +169,7 @@ pub fn to_t_pose(sk: &Skeleton, rig: &Rig) -> Option<Tpose> {
             return Some((quat_pos_to_mat4([0.0, 0.0, 0.0, 1.0], [0.0; 3]), 0.0));
         }
         let parent_q = rig
-            .parent(arm)
+            .parent(root)
             .map(|p| old.bones[p].rot)
             .unwrap_or([0.0, 0.0, 0.0, 1.0]);
         // q_local_new = q_parent^-1 * R * q_parent * q_local
@@ -146,12 +177,12 @@ pub fn to_t_pose(sk: &Skeleton, rig: &Rig) -> Option<Tpose> {
         // `q_local` must come from the *skeleton* (parent-relative), not from
         // the composed pose: `old.bones[arm].rot` is already world-space, and
         // using it double-applies the parent rotation.
-        let q_local = sk.bones[arm].rot;
+        let q_local = sk.bones[root].rot;
         let q_new = quat_mul(
             quat_mul(quat_mul(quat_conjugate(parent_q), r), parent_q),
             q_local,
         );
-        new_sk.bones[arm].rot = quat_normalize(q_new);
+        new_sk.bones[root].rot = quat_normalize(q_new);
 
         // World delta: translate pivot to origin, rotate, translate back.
         let to_origin = quat_pos_to_mat4([0.0, 0.0, 0.0, 1.0], [-pivot[0], -pivot[1], -pivot[2]]);
@@ -159,8 +190,8 @@ pub fn to_t_pose(sk: &Skeleton, rig: &Rig) -> Option<Tpose> {
         Some((mat4_mul(&rot, &to_origin), angle))
     };
 
-    let (left_delta, left_angle_deg) = apply_side(arm_l, hand_l, &mut new_sk)?;
-    let (right_delta, right_angle_deg) = apply_side(arm_r, hand_r, &mut new_sk)?;
+    let (left_delta, left_angle_deg) = apply_side(arm_l, fore_l, root_l, &mut new_sk)?;
+    let (right_delta, right_angle_deg) = apply_side(arm_r, fore_r, root_r, &mut new_sk)?;
 
     let pose = Pose::compose(&new_sk, rig);
     Some(Tpose {

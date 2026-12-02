@@ -18,7 +18,10 @@
 //! so merging them into the body skin would silently deform the wrong bones.
 //! `merge` refuses instead.
 
+use crate::mdl::{attr, Mdl};
+use crate::pose::{mat4_transform_dir, mat4_transform_point, Pose};
 use crate::rig::Rig;
+use crate::skn::Skeleton;
 
 /// Merge `models` into a single model bound to `rig`.
 ///
@@ -43,6 +46,8 @@ pub fn merge(models: &[Mdl], rig: &Rig) -> Result<Mdl, String> {
         if m.skeleton_id != rig.avatar_id {
             return Err(format!(
                 "model {i} binds to skeleton 0x{:08X} ({} joints), expected 0x{:08X} ({}); \
+                 head accessories must go through outfit::attach_head first, which rebakes them \
+                 into body space and binds them to Head",
                 m.skeleton_id,
                 m.joint_count,
                 rig.avatar_id,
@@ -82,6 +87,139 @@ pub fn totals(m: &Mdl) -> Totals {
         tris: m.elements.iter().filter_map(|e| e.triangle_count()).sum(),
         materials: m.materials.len(),
     }
+}
+
+/// Attach head-rig items to the body.
+///
+/// Head items (hats, headphones, headdresses) store their vertices in the head
+/// aux rig's model space, whose root is `Spine3`. They are also effectively
+/// rigid to the skull, so instead of emitting a second skin we rebake each
+/// vertex into body model space and bind it rigidly to the body's `Head` bone.
+///
+/// That keeps the whole export on one skin, which is what every VRM viewer
+/// handles without question. The cost is losing per-bone weighting *within* the
+/// head item — irrelevant for a hat, and the VRM humanoid map has no facial
+/// bones anyway.
+///
+/// The transform is `W_spine3` from the body **bind** pose. Head-item vertices
+/// live in the head rig's model space (root at Spine3), so multiplying by the
+/// body's Spine3 world matrix puts them in the body's model space — which is
+/// what a glTF skin binds in. Binding them to `Head` then works because the
+/// inverse-bind matrix we emit is derived from that same pose.
+///
+/// Do *not* also apply `inv(W_head)`: glTF vertices are bind-space, not
+/// bone-space, and baking them into bone-local coordinates places the item
+/// near the bone origin instead of on the head.
+pub fn attach_head(
+    items: &[Mdl],
+    head_sk: &Skeleton,
+    head_rig: &Rig,
+    body_pose: &Pose,
+    body_rig: &Rig,
+) -> Result<Mdl, String> {
+    let spine3 = body_rig
+        .index_of("Spine3")
+        .ok_or("body rig has no Spine3 to anchor the head rig to")?;
+    let head = body_rig
+        .index_of("Head")
+        .ok_or("body rig has no Head bone to bind to")?;
+
+    let head_pose = Pose::compose(head_sk, head_rig);
+    // Sanity: the aux rig must actually root at Spine3.
+    let head_root = head_rig
+        .bones
+        .iter()
+        .position(|(_, p)| *p < 0)
+        .ok_or("head rig has no root")?;
+    if head_rig.name(head_root) != "Spine3" {
+        return Err(format!(
+            "head rig roots at {}, expected Spine3",
+            head_rig.name(head_root)
+        ));
+    }
+    let _ = &head_pose;
+
+    let to_model = body_pose.world_matrix(spine3);
+
+    let Some(first) = items.first() else {
+        return Err("no head items".into());
+    };
+    let mut out = Mdl {
+        version: first.version,
+        skeleton_id: body_rig.avatar_id,
+        joint_count: body_rig.len() as u32,
+        elements: Vec::new(),
+        materials: Vec::new(),
+        bound: first.bound,
+        lod: 0,
+    };
+
+    for m in items {
+        if !head_rig_ids().contains(&m.skeleton_id) {
+            return Err(format!(
+                "model with skeleton 0x{:08X} is not a head rig",
+                m.skeleton_id
+            ));
+        }
+        for e in &m.elements {
+            let mut e = e.clone();
+            if let Some(mat) = m.materials.iter().find(|x| x.instance_hash == e.material_hash) {
+                e.explicit_material = Some(out.materials.len());
+                out.materials.push(mat.clone());
+            }
+            let nv = e.num_vertices as usize;
+            for s in e.streams.iter_mut() {
+                match s.name_hash {
+                    attr::POSITION => {
+                        for v in 0..nv.min(s.data.len() / 3) {
+                            let p = [s.data[v * 3], s.data[v * 3 + 1], s.data[v * 3 + 2]];
+                            let q = mat4_transform_point(&to_model, p);
+                            s.data[v * 3] = q[0];
+                            s.data[v * 3 + 1] = q[1];
+                            s.data[v * 3 + 2] = q[2];
+                        }
+                    }
+                    attr::NORMAL => {
+                        let c = s.components_per_vertex();
+                        for v in 0..nv.min(s.data.len() / c.max(1)) {
+                            let n = [s.data[v * c], s.data[v * c + 1], s.data[v * c + 2]];
+                            let mut d = mat4_transform_dir(&to_model, n);
+                            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                            if len > 1e-6 {
+                                d = [d[0] / len, d[1] / len, d[2] / len];
+                            }
+                            s.data[v * c] = d[0];
+                            s.data[v * c + 1] = d[1];
+                            s.data[v * c + 2] = d[2];
+                        }
+                    }
+                    attr::BLEND_INDICES => {
+                        for v in 0..s.data.len() {
+                            s.data[v] = head as f32;
+                        }
+                    }
+                    attr::BLEND_WEIGHTS => {
+                        let c = s.components_per_vertex();
+                        for v in 0..nv {
+                            for k in 0..c {
+                                let i = v * c + k;
+                                if i < s.data.len() {
+                                    s.data[i] = if k == 0 { 1.0 } else { 0.0 };
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out.elements.push(e);
+        }
+    }
+    Ok(out)
+}
+
+fn head_rig_ids() -> &'static [u32] {
+    crate::rig::HEAD_IDS
 }
 
 #[cfg(test)]
@@ -170,8 +308,8 @@ mod tests {
         let hat = model(0x8B2A7276, 92, vec![element(0xCC, 1)], vec![material(0xCC)]);
         let err = merge(&[body, hat], rig).unwrap_err();
         assert!(err.contains("0x8B2A7276"), "{err}");
-        assert!(err.contains("separate head rig"), "{err}");
-        assert!(err.contains("not implemented"), "{err}");
+        assert!(err.contains("attach_head"), "{err}");
+        assert!(err.contains("rebakes them"), "{err}");
     }
 
     #[test]

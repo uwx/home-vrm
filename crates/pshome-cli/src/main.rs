@@ -388,11 +388,13 @@ fn export_outfit(args: &[String]) -> ExitCode {
     let mut corpus: Option<PathBuf> = None;
     let mut name: Option<String> = None;
     let mut do_tpose = true;
+    let mut head_skn_path: Option<PathBuf> = None;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--skn" => skn_path = it.next().map(PathBuf::from),
+            "--head-skn" => head_skn_path = it.next().map(PathBuf::from),
             "--corpus" => corpus = it.next().map(PathBuf::from),
             "--name" => name = it.next().cloned(),
             "--no-tpose" => do_tpose = false,
@@ -406,6 +408,10 @@ fn export_outfit(args: &[String]) -> ExitCode {
         }
     }
     let (Some(skn_path), Some(out)) = (skn_path, out) else {
+        eprintln!(
+            "usage: pshome-cli outfit <a.mdl> <b.mdl> ... --skn <body.skn> -o <out.vrm> \
+             [--head-skn <head.skn>] [--corpus DIR] [--name S] [--no-tpose]"
+        );
         return ExitCode::from(2);
     };
     if mdl_paths.is_empty() {
@@ -453,6 +459,60 @@ fn export_outfit(args: &[String]) -> ExitCode {
         }
     }
 
+    // Head accessories live on the head aux rig; rebake them into body space and
+    // bind them to Head before merging.
+    let (head_models, body_models): (Vec<_>, Vec<_>) =
+        models.into_iter().partition(|m| pshome_format::rig::HEAD_IDS.contains(&m.skeleton_id));
+    let mut parts = body_models;
+    if !head_models.is_empty() {
+        let Some(hp) = head_skn_path else {
+            eprintln!(
+                "error: {} head item(s) given but no --head-skn; pass the head skeleton \
+                 (e.g. ENVIRONMENTS/LOCKWOOD_STORE/CHARACTER_ANIMS/FEMALE_HEAD_BASE.SKN)",
+                head_models.len()
+            );
+            return ExitCode::from(2);
+        };
+        let hbytes = match std::fs::read(&hp) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", hp.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let hrig: &'static Rig = match skn::header_id(&hbytes).ok().and_then(Rig::for_avatar_id) {
+            Some(r) if r.is_head_rig() => r,
+            _ => {
+                eprintln!("error: {} is not a head aux skeleton", hp.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let hsk = match skn::parse_with_rig(&hbytes, hrig) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let body_bind = Pose::compose(&sk, rig);
+        match outfit::attach_head(&head_models, &hsk, hrig, &body_bind, rig) {
+            Ok(attached) => {
+                println!(
+                    "attached  {} head item(s) via {} ({})",
+                    head_models.len(),
+                    hrig.len(),
+                    hp.display()
+                );
+                parts.push(attached);
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let merged = match outfit::merge(&parts, rig) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("error: {e}");
