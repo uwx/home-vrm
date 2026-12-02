@@ -27,6 +27,8 @@
   .chip{padding:3px 9px;border:1px solid var(--line);border-radius:999px;font-size:12px;cursor:pointer;color:var(--muted)}
   .chip[aria-pressed="true"]{border-color:var(--accent);color:var(--fg);background:#1e2a3d}
   input[type=search]{width:100%;background:#101216;border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:7px 9px;font:inherit}
+  .toggle{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);cursor:pointer}
+  .toggle input{accent-color:var(--accent)}
   #list{overflow:auto;flex:1;min-height:0}
   .item{display:flex;gap:8px;align-items:center;padding:7px 12px;border-bottom:1px solid #20232a;cursor:pointer}
   .item:hover{background:#1f232a}
@@ -60,6 +62,7 @@
   <aside id="side">
     <div class="filters">
       <input id="search" type="search" placeholder="Search name or uuid…" autocomplete="off">
+      <label class="toggle"><input type="checkbox" id="allg"> show all genders</label>
       <div class="chips" id="slotchips"></div>
     </div>
     <div id="list"></div>
@@ -88,7 +91,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '' };
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false };
 
 // --- viewer ---------------------------------------------------------------
 const view = $('#view');
@@ -142,32 +145,52 @@ resize();
 const SLOT_ORDER = ['Outfits','Tors','Legs','Feet','Hands','Hair','Hat','Glasses','HeadPhones','FacialHair','JewelLeftEar','JewelRightEar','JewelBothEars'];
 
 async function load() {
-  const res = await fetch('/manifest.json');
+  const [res, cfgRes] = await Promise.all([fetch('/manifest.json'), fetch('/config').catch(() => null)]);
   if (!res.ok) throw new Error('manifest ' + res.status);
   const m = await res.json();
+  if (cfgRes && cfgRes.ok) {
+    const cfg = await cfgRes.json();
+    state.rig = cfg.rig;
+    if (cfg.gender && cfg.gender !== 'unspecified') {
+      $('#count').dataset.gender = cfg.gender;
+    }
+  }
   state.items = m.items.filter(i => i.category === 'clothing' && i.zips && i.zips.length);
   for (const i of state.items) state.byUuid.set(i.uuid, i);
   $('#count').textContent = `${state.items.length} wearable items · ${m.count} catalogue entries`;
+  if (state.rig) {
+    const n = state.items.filter(i => (i.rigs || []).includes(state.rig)).length;
+    $('#count').textContent += ` · ${n} for this body`;
+  }
 
+  renderChips();
+  render();
+}
+
+/** Slot chips, counted over the items the current body can actually wear. */
+function renderChips() {
+  const pool = (state.rig && !state.allGenders)
+    ? state.items.filter(i => (i.rigs || []).includes(state.rig))
+    : state.items;
   const counts = new Map();
-  for (const i of state.items) for (const s of i.slots) counts.set(s, (counts.get(s) || 0) + 1);
+  for (const i of pool) for (const s of i.slots) counts.set(s, (counts.get(s) || 0) + 1);
   const order = [...counts.keys()].sort((a, b) => {
     const ia = SLOT_ORDER.indexOf(a), ib = SLOT_ORDER.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
   });
   const chips = $('#slotchips');
+  chips.innerHTML = '';
   for (const s of order) {
     const b = document.createElement('button');
     b.className = 'chip'; b.textContent = `${s} ${counts.get(s)}`;
-    b.setAttribute('aria-pressed', 'false');
+    b.setAttribute('aria-pressed', String(state.slot === s));
     b.onclick = () => {
       state.slot = state.slot === s ? null : s;
-      for (const c of chips.children) c.setAttribute('aria-pressed', String(c.textContent.startsWith(state.slot || '\u0000')));
+      renderChips();
       render();
     };
     chips.appendChild(b);
   }
-  render();
 }
 
 // --- selection & conflicts ------------------------------------------------
@@ -223,6 +246,7 @@ function render() {
   const frag = document.createDocumentFragment();
   let shown = 0;
   for (const i of state.items) {
+    if (!state.allGenders && state.rig && !(i.rigs || []).includes(state.rig)) continue;
     if (state.slot && !slotsOf(i).includes(state.slot)) continue;
     if (q && !(i.tags.toLowerCase().includes(q) || i.uuid.toLowerCase().includes(q))) continue;
     if (++shown > 400) break;
@@ -248,6 +272,7 @@ function render() {
 
 // --- build ----------------------------------------------------------------
 $('#search').addEventListener('input', (e) => { state.query = e.target.value; render(); });
+$('#allg').addEventListener('change', (e) => { state.allGenders = e.target.checked; renderChips(); render(); });
 $('#clear').onclick = () => { state.selected = []; render(); renderSelected(); };
 $('#build').onclick = async () => {
   const status = $('#status');

@@ -98,6 +98,12 @@ pub fn parse(xml: &str) -> Result<Catalogue, String> {
     let mut out = Catalogue::default();
     let mut cur: Option<Item> = None;
     let mut text_of: Option<String> = None;
+    // `<tags>` repeats once per locale. Keep the English one for display and a
+    // first-seen value as a fallback; taking whichever came last put Spanish and
+    // Italian names in an otherwise English UI.
+    let mut text_lang: Option<String> = None;
+    let mut tag_en: Option<String> = None;
+    let mut tag_any: Option<String> = None;
 
     loop {
         match reader.read_event() {
@@ -111,6 +117,8 @@ pub fn parse(xml: &str) -> Result<Catalogue, String> {
                         }
                     }
                     cur = Some(Item { uuid, ..Default::default() });
+                    tag_en = None;
+                    tag_any = None;
                 } else if let Some(item) = cur.as_mut() {
                     // The category is the element's *name*, not its text: some
                     // categories are self-closing (`<mini_game/>`) and never emit
@@ -119,7 +127,15 @@ pub fn parse(xml: &str) -> Result<Catalogue, String> {
                         item.category = name.clone();
                     }
                 }
-                text_of = Some(name);
+                text_of = Some(name.clone());
+                text_lang = if name == "tags" {
+                    e.attributes()
+                        .flatten()
+                        .find(|a| a.key.as_ref() == "lang")
+                        .map(|a| a.value.to_string())
+                } else {
+                    None
+                };
             }
             Ok(Event::Empty(e)) => {
                 // Self-closing category elements (`<mini_game/>`) arrive here, not
@@ -154,7 +170,24 @@ pub fn parse(xml: &str) -> Result<Catalogue, String> {
                                     }
                                 }
                             }
-                            "tags" => item.tags = text.to_string(),
+                            "tags" => {
+                                let is_en = text_lang
+                                    .as_deref()
+                                    .map(|l| l.to_ascii_lowercase().starts_with("en"))
+                                    .unwrap_or(false);
+                                if is_en {
+                                    // en-GB wins over en-US only if it arrives first;
+                                    // any English beats a non-English fallback.
+                                    if tag_en.is_none()
+                                        || text_lang.as_deref() == Some("en-GB")
+                                    {
+                                        tag_en = Some(text.to_string());
+                                    }
+                                }
+                                if tag_any.is_none() {
+                                    tag_any = Some(text.to_string());
+                                }
+                            }
                             "rigs" => {
                                 item.rigs = text
                                     .split_whitespace()
@@ -174,13 +207,15 @@ pub fn parse(xml: &str) -> Result<Catalogue, String> {
             }
             Ok(Event::End(e)) => {
                 if e.name().as_ref() == "object" {
-                    if let Some(item) = cur.take() {
+                    if let Some(mut item) = cur.take() {
+                        item.tags = tag_en.take().or_else(|| tag_any.take()).unwrap_or_default();
                         if !item.uuid.is_empty() {
                             out.items.push(item);
                         }
                     }
                 }
                 text_of = None;
+                text_lang = None;
             }
             Ok(Event::Eof) => break,
             Ok(_) => {}
@@ -450,6 +485,46 @@ mod tests {
         </object_catalogue>"#;
         let c = parse(xml).unwrap();
         assert_eq!(c.items[0].category, "mini_game");
+    }
+
+    #[test]
+    fn tags_prefer_english_over_later_locales() {
+        let xml = r#"<objectdef>
+          <object uuid="00000000-00000000-00000000-00010001">
+            <clothing>Hair</clothing>
+            <tags lang="es-ES">punta</tags>
+            <tags lang="en-GB">Spiky</tags>
+            <tags lang="it-IT">appuntito</tags>
+          </object>
+        </objectdef>"#;
+        let c = parse(xml).unwrap();
+        assert_eq!(c.items[0].tags, "Spiky");
+    }
+
+    #[test]
+    fn tags_fall_back_to_the_first_locale_when_no_english_exists() {
+        let xml = r#"<objectdef>
+          <object uuid="00000000-00000000-00000000-00010002">
+            <clothing>Hair</clothing>
+            <tags lang="es-ES">Corto</tags>
+            <tags lang="fr-FR">Court</tags>
+          </object>
+        </objectdef>"#;
+        let c = parse(xml).unwrap();
+        assert_eq!(c.items[0].tags, "Corto");
+    }
+
+    #[test]
+    fn tags_prefer_en_gb_when_both_english_locales_exist() {
+        let xml = r#"<objectdef>
+          <object uuid="00000000-00000000-00000000-00010003">
+            <clothing>Hat</clothing>
+            <tags lang="en-US">Color</tags>
+            <tags lang="en-GB">Colour</tags>
+          </object>
+        </objectdef>"#;
+        let c = parse(xml).unwrap();
+        assert_eq!(c.items[0].tags, "Colour");
     }
 
     #[test]

@@ -580,6 +580,31 @@ fn serve(args: &[String]) -> ExitCode {
         }
     };
 
+    // The catalogue marks each item with one of two rig uuids. Verified against
+    // depot models: every `Male01_*` item carries …-00000010-00000000 and every
+    // `Female01_*` item …-00000010-00000001.
+    let gender_rig: Option<String> = skn.as_ref().and_then(|p| {
+        let bytes = std::fs::read(p).ok()?;
+        let rig = skn::header_id(&bytes).ok().and_then(Rig::for_avatar_id)?;
+        Some(
+            match rig.gender {
+                Gender::Female => "00000000-00000000-00000010-00000001",
+                Gender::Male => "00000000-00000000-00000010-00000000",
+            }
+            .to_string(),
+        )
+    });
+    let config_json = serde_json::json!({
+        "rig": gender_rig,
+        "gender": match gender_rig.as_deref() {
+            Some("00000000-00000000-00000010-00000001") => "female",
+            Some(_) => "male",
+            None => "unspecified",
+        }
+    })
+    .to_string()
+    .into_bytes();
+
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
         Err(e) => {
@@ -639,6 +664,7 @@ fn serve(args: &[String]) -> ExitCode {
         let (status, ctype, payload): (u16, &str, Vec<u8>) = match (method, path) {
             ("GET", "/") => (200, "text/html; charset=utf-8", INDEX_HTML.as_bytes().to_vec()),
             ("GET", "/manifest.json") => (200, "application/json", manifest_bytes.clone()),
+            ("GET", "/config") => (200, "application/json", config_json.clone()),
             ("POST", "/build") => match serde_json::from_slice::<serde_json::Value>(&body) {
                 Err(e) => (
                     400,

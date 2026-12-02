@@ -624,9 +624,25 @@ preview is `GLTFLoader` on the produced GLB — no VRM-specific viewer needed to
 geometry, since a VRM is a skinned GLB. three.js is loaded from unpkg, so the page
 needs network access even though the asset pipeline does not.
 
+Two catalogue details the picker depends on:
+
+- **Display names are English.** `<tags>` repeats once per locale and the parser
+  used to keep whichever came last, so an English UI showed `punta`, `Corto`,
+  `Raya lado`. It now prefers `en-GB`, then any `en-*`, then the first locale as a
+  fallback. 297 of 9,876 clothing items have no `<tags>` at all and fall back to
+  their filename.
+- **Rig uuids separate the genders.** Every clothing item carries exactly one of
+  two rigs; the depot's `Male01_*` models all carry `…-00000010-00000000` and the
+  `Female01_*` ones `…-00000010-00000001`. The server reads the `--skn` it was
+  started with, reports the matching rig at `/config`, and the picker hides the
+  other body's items by default (`show all genders` reveals them). Counts follow:
+  4,997 of 9,746 wearable items are for the male body.
+
 Verified in a real browser: 9,746 wearable items listed, male skeleton suit plus a
 cowboy hat builds and renders in T-pose with a working download, and selecting the
-female suit evicts the male one from the `Outfits` slot.
+female suit evicts the male one from the `Outfits` slot. The file the UI produced
+(1,012,796 bytes) passes Unity with `avatar_is_human: true`, 0 validation errors
+and 52 humanoid bones.
 
 
 ## Layout
