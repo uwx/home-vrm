@@ -3,10 +3,10 @@
 //! Phase M0 of the avatar->VRM pipeline: prove that an `SK08` skeleton decodes
 //! and composes into a human-proportioned bind pose along the correct rig.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use pshome_format::{catalogue, dds, gltf, mdl, outfit, png, tpose, vrm};
+use pshome_format::{catalogue, dds, depot, gltf, mdl, outfit, png, tpose, vrm};
 use pshome_format::pose::Pose;
 use pshome_format::rig::{Gender, Rig, BODY_IDS};
 use pshome_format::skn;
@@ -289,12 +289,17 @@ fn export_vrm(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let roots: Vec<PathBuf> = corpus
+        .clone()
+        .into_iter()
+        .chain(mdl_path.parent().and_then(detect_corpus_root))
+        .collect();
     finish_export(
         m,
         sk,
         rig,
         &out,
-        mdl_path.parent(),
+        roots,
         corpus,
         name,
         do_tpose,
@@ -308,7 +313,7 @@ fn finish_export(
     sk: skn::Skeleton,
     rig: &'static Rig,
     out: &std::path::Path,
-    hint_dir: Option<&std::path::Path>,
+    roots: Vec<PathBuf>,
     corpus: Option<PathBuf>,
     name: Option<String>,
     do_tpose: bool,
@@ -360,29 +365,39 @@ fn finish_export(
         (sk.clone(), Pose::compose(&sk, rig), (0.0, 0.0))
     };
 
-    let root = corpus.or_else(|| hint_dir.and_then(detect_corpus_root));
+    // Texture roots: an explicit corpus wins, otherwise search every item root.
+    // Depot items each carry their own asset tree, so a path may live in any of
+    // them.
+    let search: Vec<PathBuf> = match corpus {
+        Some(c) => vec![c],
+        None => roots,
+    };
     let hit = std::cell::Cell::new(0usize);
     let miss = std::cell::Cell::new(0usize);
     let resolve = |n: &str| -> Option<Vec<u8>> {
-        let r = resolve_texture(root.as_ref()?, n);
-        if r.is_some() {
-            hit.set(hit.get() + 1);
-        } else {
+        for r in &search {
+            if let Some(png) = resolve_texture(r, n) {
+                hit.set(hit.get() + 1);
+                return Some(png);
+            }
+        }
+        if !search.is_empty() {
             miss.set(miss.get() + 1);
         }
-        r
-    };
-    let resolver: Option<gltf::TextureResolver> = if root.is_some() {
-        Some(&resolve as &dyn Fn(&str) -> Option<Vec<u8>>)
-    } else {
         None
+    };
+    let resolver: Option<gltf::TextureResolver> = if search.is_empty() {
+        None
+    } else {
+        Some(&resolve as &dyn Fn(&str) -> Option<Vec<u8>>)
     };
 
     let totals = outfit::totals(&m);
     let mut meta = vrm::Meta::default();
     meta.name = name
         .or_else(|| {
-            hint_dir
+            search
+                .first()
                 .and_then(|d| d.file_name())
                 .map(|s| s.to_string_lossy().into_owned())
         })
@@ -411,16 +426,475 @@ fn finish_export(
         angles.1,
         if do_tpose { "" } else { ", disabled" }
     );
-    match root {
-        Some(r) => println!(
-            "textures  {} resolved, {} missing (corpus {})",
+    if search.is_empty() {
+        println!("textures  none (no asset root; pass --corpus)");
+    } else {
+        println!(
+            "textures  {} resolved, {} missing ({} root{})",
             hit.get(),
             miss.get(),
-            r.display()
-        ),
-        None => println!("textures  none (no corpus root found; pass --corpus)"),
+            search.len(),
+            if search.len() == 1 { "" } else { "s" }
+        );
     }
     ExitCode::SUCCESS
+}
+
+/// Recursively collect files under `root` whose name satisfies `pred`.
+fn find_files(root: &Path, pred: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    fn walk(dir: &Path, pred: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>, depth: usize) {
+        if depth > 12 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(&p, pred, out, depth + 1),
+                Ok(t) if t.is_file() && pred(&p) => out.push(p),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, pred, &mut out, 0);
+    out
+}
+
+/// Resolve `name` (with or without a variant code) against the depot, unpack it,
+/// and return the unpacked directory plus the archive name that was used.
+fn fetch_item(base: &str, name: &str, dir: &Path) -> Result<(String, Vec<depot::Entry>), String> {
+    let candidates: Vec<String> = if name.contains('_') {
+        vec![name.to_string()]
+    } else {
+        ["T031", "T032", "T033", "T000"]
+            .iter()
+            .map(|c| format!("{name}_{c}"))
+            .collect()
+    };
+    let mut last_err = String::new();
+    for cand in &candidates {
+        let rel = format!(
+            "OBJECTS-MAPPED/ARCHIVE/{}/{}.zip",
+            cand.chars().next().unwrap_or('0'),
+            cand
+        );
+        let bytes = match depot::fetch(base, &rel) {
+            Ok(b) => b,
+            Err(e) => {
+                last_err = e;
+                continue;
+            }
+        };
+        std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+        let entries = depot::extract_all(&bytes, dir)?;
+        println!(
+            "  {}  {} bytes, {} files",
+            cand,
+            bytes.len(),
+            entries.len()
+        );
+        return Ok((cand.clone(), entries));
+    }
+    Err(last_err)
+}
+
+/// Build a VRM from one or more depot items: fetch, unpack, resolve the models
+/// and export. The skeleton still comes from the retail corpus, because item
+/// archives ship meshes and textures but never a `.SKN`.
+fn build_from_depot(args: &[String]) -> ExitCode {
+    let mut names: Vec<String> = Vec::new();
+    let mut skn_path: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut corpus: Option<PathBuf> = None;
+    let mut name: Option<String> = None;
+    let mut base = depot::DEFAULT_BASE.to_string();
+    let mut head_skn_path: Option<PathBuf> = None;
+    let mut do_tpose = true;
+    let mut pivot = tpose::Pivot::UpperArm;
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--skn" => skn_path = it.next().map(PathBuf::from),
+            "--head-skn" => head_skn_path = it.next().map(PathBuf::from),
+            "--base" => {
+                if let Some(b) = it.next() {
+                    base = b.clone();
+                }
+            }
+            "--tpose-pivot" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("shoulder") => pivot = tpose::Pivot::Shoulder,
+                Some("upperarm") | Some("arm") => pivot = tpose::Pivot::UpperArm,
+                other => {
+                    eprintln!("--tpose-pivot expects shoulder|upperarm, got {other:?}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--corpus" => corpus = it.next().map(PathBuf::from),
+            "--name" => name = it.next().cloned(),
+            "--no-tpose" => do_tpose = false,
+            "-o" | "--out" => out = it.next().map(PathBuf::from),
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            s => names.extend(s.split(',').filter(|x| !x.is_empty()).map(str::to_string)),
+        }
+    }
+    let (Some(skn_path), Some(out)) = (skn_path, out) else {
+        eprintln!(
+            "usage: pshome-cli build <uuid>[,<uuid>...] --skn <body.skn> -o <out.vrm> \
+             [--head-skn <head.skn>] [--corpus DIR] [--base URL] [--name S] [--no-tpose]"
+        );
+        return ExitCode::from(2);
+    };
+    if names.is_empty() {
+        eprintln!("error: no item uuids given");
+        return ExitCode::from(2);
+    }
+
+    let skn_bytes = match std::fs::read(&skn_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", skn_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let rig: &'static Rig = match skn::header_id(&skn_bytes).ok().and_then(Rig::for_avatar_id) {
+        Some(r) => r,
+        None => {
+            eprintln!("error: {} is not a standard avatar skeleton", skn_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let sk = match skn::parse_with_rig(&skn_bytes, rig) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let work = PathBuf::from("out/depot/build");
+    let mut models = Vec::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for n in &names {
+        let dir = work.join(n);
+        println!("item      {n}");
+        let (picked, _) = match fetch_item(&base, n, &dir) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let obj = match depot::find_object_dir(&dir) {
+            Some(d) => d,
+            None => {
+                eprintln!("error: {picked}: no OBJECT.XML in archive");
+                return ExitCode::FAILURE;
+            }
+        };
+        // Load exactly the models the object declares. Globbing the archive is
+        // wrong: bundles ship many unrelated models under one directory.
+        let picked_models = match declared_models(&obj) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("error: {picked}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        for p in &picked_models {
+            let bytes = match std::fs::read(p) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("cannot read {}: {e}", p.display());
+                    return ExitCode::FAILURE;
+                }
+            };
+            match mdl::parse(&bytes) {
+                Ok(m) => {
+                    println!(
+                        "  model   {} ({} verts)",
+                        p.file_name().and_then(|s| s.to_str()).unwrap_or("?"),
+                        m.elements.iter().map(|e| e.num_vertices as u64).sum::<u64>()
+                    );
+                    models.push(m);
+                }
+                Err(e) => {
+                    eprintln!("error: {}: {e}", p.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        roots.push(obj);
+    }
+    if let Some(c) = &corpus {
+        roots.push(c.clone());
+    }
+
+    assemble_and_export(
+        models,
+        sk,
+        rig,
+        head_skn_path,
+        out,
+        roots,
+        corpus,
+        name,
+        do_tpose,
+        pivot,
+    )
+}
+
+/// Pull the text of the first `<tag>` element in an XML document. Attributes on
+/// the opening tag (`<template type="string">`) are tolerated.
+fn first_element(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let mut from = 0;
+    loop {
+        let i = xml[from..].find(&open)? + from;
+        let after = &xml[i + open.len()..];
+        let next = after.chars().next()?;
+        if !(next == '>' || next.is_whitespace() || next == '/') {
+            from = i + open.len();
+            continue;
+        }
+        let gt = after.find('>')?;
+        let body = &after[gt + 1..];
+        let end = body.find("</")?;
+        return Some(body[..end].trim().to_string());
+    }
+}
+
+/// Collect every `file="…"` resource path from a `RESOURCES.XML`.
+fn resource_files(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("file=\"") {
+        let start = i + 6;
+        let Some(end) = rest[start..].find('"') else {
+            break;
+        };
+        out.push(rest[start..start + end].to_string());
+        rest = &rest[start + end..];
+    }
+    out
+}
+
+/// Resolve a resource path against an unpacked object directory, falling back to
+/// a case-insensitive match because dumps disagree on casing.
+fn resolve_resource(obj: &Path, rel: &str) -> Option<PathBuf> {
+    let norm = rel.replace('\\', "/");
+    let direct = obj.join(&norm);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let want = norm.to_ascii_lowercase();
+    find_files(obj, &|c| {
+        c.strip_prefix(obj)
+            .map(|r| r.to_string_lossy().replace('\\', "/").to_ascii_lowercase() == want)
+            .unwrap_or(false)
+    })
+    .into_iter()
+    .next()
+}
+
+/// Models declared by an item's `OBJECT.XML`, not merely every `.MDL` in the
+/// archive. Bundles (mini-games, themed sets) ship many unrelated models under
+/// one object directory, so globbing picks up the wrong skeleton.
+fn declared_models(obj: &Path) -> Result<Vec<PathBuf>, String> {
+    let obj_xml = std::fs::read_to_string(obj.join("OBJECT.XML"))
+        .map_err(|e| format!("read OBJECT.XML: {e}"))?;
+    let res_xml = std::fs::read_to_string(obj.join("RESOURCES.XML")).unwrap_or_default();
+
+    if !obj_xml.contains("<clothing>") {
+        let template = first_element(&obj_xml, "template").unwrap_or_else(|| "?".into());
+        return Err(format!(
+            "not a clothing object (template {template:?}); pass a clothing item uuid"
+        ));
+    }
+
+    let files = resource_files(&res_xml);
+    let is_mdl = |f: &String| f.to_ascii_lowercase().ends_with(".mdl");
+    let mdls: Vec<&String> = files.iter().filter(|f| is_mdl(f)).collect();
+
+    // `<lod1>Male01_Torso_tshirt.lod1</lod1>` corresponds to
+    // `.../Male01_Torso_tshirt_lod1.mdl`: dots in the declared name become
+    // underscores in the file stem.
+    let lod1 = first_element(&obj_xml, "lod1").map(|v| v.to_ascii_lowercase().replace('.', "_"));
+
+    let mut picked: Vec<PathBuf> = Vec::new();
+    if let Some(want) = &lod1 {
+        for f in &mdls {
+            let name = f.rsplit('/').next().unwrap_or(f).to_ascii_lowercase();
+            let stem = name.strip_suffix(".mdl").unwrap_or(&name).replace('.', "_");
+            if stem == *want {
+                if let Some(p) = resolve_resource(obj, f) {
+                    picked.push(p);
+                }
+            }
+        }
+    }
+    if picked.is_empty() {
+        // No usable declaration: fall back to LOD1 models, then anything.
+        let lod1_files: Vec<&String> = mdls
+            .iter()
+            .copied()
+            .filter(|f| f.to_ascii_lowercase().contains("lod1"))
+            .collect();
+        let chosen = if lod1_files.is_empty() { &mdls } else { &lod1_files };
+        for f in chosen {
+            if let Some(p) = resolve_resource(obj, f) {
+                picked.push(p);
+            }
+        }
+    }
+    if picked.is_empty() {
+        return Err("no model listed in RESOURCES.XML".to_string());
+    }
+    picked.sort();
+    picked.dedup();
+    Ok(picked)
+}
+
+/// Fetch one item archive from the depot, unpack it and report its contents.
+fn depot_inspect(args: &[String]) -> ExitCode {
+    let mut name: Option<String> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut base = depot::DEFAULT_BASE.to_string();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-o" | "--out" => out = it.next().map(PathBuf::from),
+            "--base" => {
+                if let Some(b) = it.next() {
+                    base = b.clone();
+                }
+            }
+            "-h" | "--help" => usage(),
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag {s}");
+                return ExitCode::from(2);
+            }
+            s => name = Some(s.to_string()),
+        }
+    }
+    let Some(name) = name else {
+        eprintln!("usage: pshome-cli depot <uuid>[_code] [-o DIR] [--base URL]");
+        return ExitCode::from(2);
+    };
+
+    // A bare UUID needs a variant code; try the common ones in order of frequency.
+    let candidates: Vec<String> = if name.contains('_') {
+        vec![name.clone()]
+    } else {
+        ["T031", "T032", "T033", "T000"]
+            .iter()
+            .map(|c| format!("{name}_{c}"))
+            .collect()
+    };
+
+    let mut got: Option<(String, Vec<u8>)> = None;
+    let mut last_err = String::new();
+    for cand in &candidates {
+        let rel = format!(
+            "OBJECTS-MAPPED/ARCHIVE/{}/{}.zip",
+            cand.chars().next().unwrap_or('0'),
+            cand
+        );
+        match depot::fetch(&base, &rel) {
+            Ok(bytes) => {
+                got = Some((cand.clone(), bytes));
+                break;
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    let Some((picked, bytes)) = got else {
+        eprintln!("error: {last_err}");
+        return ExitCode::FAILURE;
+    };
+
+    let dir = out.unwrap_or_else(|| PathBuf::from("out/depot").join(&picked));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("cannot create {}: {e}", dir.display());
+        return ExitCode::FAILURE;
+    }
+    let entries = match depot::extract_all(&bytes, &dir) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!("fetched   {picked}.zip ({} bytes)", bytes.len());
+    println!("unpacked  {} files into {}", entries.len(), dir.display());
+    let mut by_ext: std::collections::BTreeMap<String, usize> = Default::default();
+    for e in &entries {
+        let ext = e
+            .path
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        *by_ext.entry(ext).or_insert(0) += 1;
+    }
+    let tops: Vec<String> = by_ext.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    println!("kinds     {}", tops.join(" "));
+
+    match depot::find_object_dir(&dir) {
+        Some(obj) => {
+            println!("object    {}", obj.display());
+            if let Ok(xml) = std::fs::read_to_string(obj.join("OBJECT.XML")) {
+                let item = catalogue_xml_summary(&xml);
+                println!("{item}");
+            }
+        }
+        None => println!("object    (no OBJECT.XML found)"),
+    }
+    ExitCode::SUCCESS
+}
+
+/// Pull the slot, LOD models and skeleton out of an item's OBJECT.XML.
+fn catalogue_xml_summary(xml: &str) -> String {
+    let grab = |tag: &str| -> Vec<String> {
+        let mut v = Vec::new();
+        let open = format!("<{tag}");
+        let mut rest = xml;
+        while let Some(i) = rest.find(&open) {
+            let after = &rest[i..];
+            if let Some(gt) = after.find('>') {
+                let body = &after[gt + 1..];
+                if let Some(end) = body.find("</") {
+                    let t = body[..end].trim();
+                    if !t.is_empty() {
+                        v.push(t.to_string());
+                    }
+                    rest = &body[end..];
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        v
+    };
+    let ty = grab("type");
+    let lod = grab("lod1");
+    let skel = grab("skeleton");
+    format!(
+        "slot      {}\nmodels    {}\nskeleton  {}",
+        ty.first().cloned().unwrap_or_default(),
+        lod.first().cloned().unwrap_or_default(),
+        skel.first().cloned().unwrap_or_default()
+    )
 }
 
 /// Build a catalogue manifest from an `OBJECTCATALOGUE_*.xml`.
@@ -607,6 +1081,40 @@ fn export_outfit(args: &[String]) -> ExitCode {
         }
     }
 
+    let roots: Vec<PathBuf> = corpus
+        .clone()
+        .into_iter()
+        .chain(mdl_paths[0].parent().and_then(detect_corpus_root))
+        .collect();
+    assemble_and_export(
+        models,
+        sk,
+        rig,
+        head_skn_path,
+        out,
+        roots,
+        corpus,
+        name,
+        do_tpose,
+        pivot,
+    )
+}
+
+/// Partition head items off, rebake them into body space, merge everything and
+/// write the VRM. Shared by `outfit` and `build`, which differ only in where the
+/// MDL bytes come from.
+fn assemble_and_export(
+    models: Vec<mdl::Mdl>,
+    sk: skn::Skeleton,
+    rig: &'static Rig,
+    head_skn_path: Option<PathBuf>,
+    out: PathBuf,
+    roots: Vec<PathBuf>,
+    corpus: Option<PathBuf>,
+    name: Option<String>,
+    do_tpose: bool,
+    pivot: tpose::Pivot,
+) -> ExitCode {
     // Head accessories live on the head aux rig; rebake them into body space and
     // bind them to Head before merging.
     let (head_models, body_models): (Vec<_>, Vec<_>) =
@@ -674,8 +1182,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let hint = mdl_paths[0].parent();
-    finish_export(merged, sk, rig, &out, hint, corpus, name, do_tpose, pivot)
+    finish_export(merged, sk, rig, &out, roots, corpus, name, do_tpose, pivot)
 }
 
 fn export_glb(args: &[String]) -> ExitCode {
@@ -837,6 +1344,12 @@ fn main() -> ExitCode {
         }
         if args[0] == "manifest" {
             return build_manifest(&args[1..]);
+        }
+        if args[0] == "depot" {
+            return depot_inspect(&args[1..]);
+        }
+        if args[0] == "build" {
+            return build_from_depot(&args[1..]);
         }
         eprintln!("unknown subcommand {:?}\n", args[0]);
         usage();
@@ -1079,3 +1592,6 @@ fn main() -> ExitCode {
         ExitCode::FAILURE
     }
 }
+
+#[cfg(test)]
+mod tests;

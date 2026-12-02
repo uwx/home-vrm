@@ -552,9 +552,43 @@ cargo run -- vrm path/to/FILE.MDL --skn FILE.SKN -o out.vrm \
              --corpus USRDIR --name "Casino Hostess"          # VRM 1.0
 cargo run -- outfit torso.mdl legs.mdl feet.mdl --skn rig.skn \
              -o outfit.vrm --corpus USRDIR                    # assembled outfit
+cargo run -- depot 00000000-00000000-00000000-00010001 \
+             -o out/depot/hair                                # fetch + unpack one item
+cargo run -- build 00000000-00000000-00000000-00030000,00000000-00000000-00000000-00010025 \
+             --skn rig.skn --head-skn head.skn -o out.vrm     # build straight from the depot
 ```
 
 Exit codes: `0` valid, `1` decode/id/proportion failure, `2` usage error.
+
+### Building from the depot
+
+`depot` fetches one item archive, unpacks it and prints what it found:
+
+```
+fetched   00000000-00000000-00000000-00010001_T031.zip (206596 bytes)
+unpacked  10 files into out/depot/test1
+kinds     dds=3 mdl=3 txt=1 xml=3
+object    out/depot/test1\OBJECTS\00000000-00000000-00000000-00010001
+slot      Hair
+models    Male01_Hair_spiky.lod1
+skeleton  head
+```
+
+`build` does the same for several items and exports a VRM. It resolves models
+from `OBJECT.XML`'s declared `<lod1>`, **not** by globbing the archive: some uuids
+are bundles (a mini-game object shipped 83 files and seven unrelated models,
+including a 37-joint `DRAGON_SPEEDWINGS_GOLD`), so the declared model is the only
+correct answer. Non-clothing objects are rejected with the template name.
+
+A t-shirt plus beanie fetched from the depot at build time exports as 866,200
+bytes, 1,270 verts, 4 materials and 52 humanoid bones.
+
+The `.SKN` is still read from the retail corpus — item archives contain meshes,
+textures and XML but never a skeleton. Textures resolve across every fetched
+item, so a torso that references the shared skin atlas needs the body item in the
+same build; otherwise those maps are reported missing rather than silently
+white.
+
 
 ## Layout
 
