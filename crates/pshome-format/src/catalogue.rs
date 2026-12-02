@@ -26,7 +26,7 @@ pub const SLOTS: &[&str] = &[
     "JewelRightEar",
     "JewelBothEars",
     "Outfits",
-    "Race",
+    "Head",
 ];
 
 /// Map the catalogue's own spellings onto canonical slots.
@@ -49,7 +49,9 @@ pub fn normalize_slot(raw: &str) -> Option<&'static str> {
         "jewelrighttier" | "jewelrightear" => "JewelRightEar",
         "jewelbothears" => "JewelBothEars",
         "outfits" => "Outfits",
-        "race" => "Race",
+        // The catalogue calls the base head a "Race" (skin/face), but it is the
+        // head mesh the other parts attach to, so surface it as one.
+        "race" | "head" => "Head",
         _ => return None,
     })
 }
@@ -137,6 +139,48 @@ pub fn parse_names(text: &str) -> std::collections::HashMap<String, NameEntry> {
     out
 }
 
+/// The parts a Home avatar always wore, as catalogue uuids.
+///
+/// Only the head and the bare hands/feet exist as standalone skin meshes. There
+/// is no bare torso or legs: Home covered the body with its starting clothes, so
+/// the defaults for those two slots are that wardrobe (T-Shirt, Jeans).
+pub struct DefaultParts {
+    pub head: &'static str,
+    pub hands: &'static str,
+    pub feet: &'static str,
+    pub torso: &'static str,
+    pub legs: &'static str,
+}
+
+impl DefaultParts {
+    pub fn all(&self) -> [&'static str; 5] {
+        [self.head, self.hands, self.feet, self.torso, self.legs]
+    }
+}
+
+pub const DEFAULT_MALE: DefaultParts = DefaultParts {
+    head: "00000000-00000000-00000000-00090000",
+    hands: "00000000-00000000-00000000-00020000",
+    feet: "00000000-00000000-00000000-00050038",
+    torso: "00000000-00000000-00000000-00030000",
+    legs: "00000000-00000000-00000000-00040000",
+};
+
+pub const DEFAULT_FEMALE: DefaultParts = DefaultParts {
+    head: "00000000-00000000-00000000-01090000",
+    hands: "00000000-00000000-00000000-01020000",
+    feet: "00000000-00000000-00000000-01050055",
+    torso: "00000000-00000000-00000000-01030009",
+    legs: "00000000-00000000-00000000-01040000",
+};
+
+pub fn defaults_for(gender: crate::rig::Gender) -> &'static DefaultParts {
+    match gender {
+        crate::rig::Gender::Female => &DEFAULT_FEMALE,
+        crate::rig::Gender::Male => &DEFAULT_MALE,
+    }
+}
+
 impl Catalogue {
     /// Fill `name`/`maker` from a psho.me index. Untouched items keep their tag.
     pub fn apply_names(&mut self, names: &std::collections::HashMap<String, NameEntry>) -> usize {
@@ -148,7 +192,26 @@ impl Catalogue {
                 filled += 1;
             }
         }
+        self.fix_heads();
         filled
+    }
+
+    /// Correct the two base-head entries.
+    ///
+    /// The male head is catalogued as `Race` (now `Head`). The female head,
+    /// `Female01_Head_DATA`, is filed under `FacialHair` even though its model is
+    /// `FEMALE01_HEAD`, so a female picker showed no head at all and offered a
+    /// "facial hair" item that was really her face. Both also carry unhelpful
+    /// names ("Caucasian", "Female01_Head_DATA"), so they are renamed.
+    pub fn fix_heads(&mut self) {
+        for item in &mut self.items {
+            let is_head = item.uuid == DEFAULT_MALE.head || item.uuid == DEFAULT_FEMALE.head;
+            if !is_head {
+                continue;
+            }
+            item.slots = vec!["Head".to_string()];
+            item.name = "Default Head".to_string();
+        }
     }
 }
 
@@ -283,6 +346,7 @@ pub fn parse(xml: &str) -> Result<Catalogue, String> {
             Err(e) => return Err(format!("xml: {e}")),
         }
     }
+    out.fix_heads();
     Ok(out)
 }
 
@@ -548,6 +612,68 @@ mod tests {
         </object_catalogue>"#;
         let c = parse(xml).unwrap();
         assert_eq!(c.items[0].category, "mini_game");
+    }
+
+    #[test]
+    fn race_is_surfaced_as_the_head_slot() {
+        assert_eq!(normalize_slot("Race"), Some("Head"));
+        assert_eq!(normalize_slot("race"), Some("Head"));
+        assert!(SLOTS.contains(&"Head") && !SLOTS.contains(&"Race"));
+    }
+
+    /// The female head is catalogued under FacialHair; a female picker therefore
+    /// had no head part at all. Both heads must come out as `Head`, named plainly.
+    #[test]
+    fn both_base_heads_become_the_head_slot() {
+        let xml = r#"<objectdef>
+          <object uuid="00000000-00000000-00000000-00090000">
+            <clothing>Race</clothing>
+            <rigs>00000000-00000000-00000010-00000000</rigs>
+            <tags lang="en-GB">Caucasian</tags>
+          </object>
+          <object uuid="00000000-00000000-00000000-01090000">
+            <clothing>FacialHair</clothing>
+            <rigs>00000000-00000000-00000010-00000001</rigs>
+            <tags lang="en-GB">Female01_Head_DATA</tags>
+          </object>
+          <object uuid="00000000-00000000-00000000-01100000">
+            <clothing>FacialHair</clothing>
+            <tags lang="en-GB">Goatee</tags>
+          </object>
+        </objectdef>"#;
+        let mut c = parse(xml).unwrap();
+        for u in [DEFAULT_MALE.head, DEFAULT_FEMALE.head] {
+            let it = c.items.iter().find(|i| i.uuid == u).unwrap();
+            assert_eq!(it.slots, vec!["Head"], "{u}");
+            assert_eq!(it.name, "Default Head", "{u}");
+        }
+        // Real facial hair is left alone.
+        let beard = c.items.iter().find(|i| i.uuid.ends_with("01100000")).unwrap();
+        assert_eq!(beard.slots, vec!["FacialHair"]);
+
+        // Applying psho.me names afterwards must not bring the ugly names back.
+        let idx = parse_names(
+            "00000000-00000000-00000000-01090000|k|k|Female01_Head_DATA||x|Sony||||\n",
+        );
+        c.apply_names(&idx);
+        let f = c.items.iter().find(|i| i.uuid == DEFAULT_FEMALE.head).unwrap();
+        assert_eq!(f.name, "Default Head");
+        assert_eq!(f.slots, vec!["Head"]);
+    }
+
+    #[test]
+    fn default_parts_cover_five_distinct_slots_per_gender() {
+        for g in [crate::rig::Gender::Male, crate::rig::Gender::Female] {
+            let d = defaults_for(g).all();
+            let mut u: Vec<&str> = d.to_vec();
+            u.sort_unstable();
+            u.dedup();
+            assert_eq!(u.len(), 5, "defaults must be distinct: {d:?}");
+        }
+        // The two genders share no default.
+        for m in DEFAULT_MALE.all() {
+            assert!(!DEFAULT_FEMALE.all().contains(&m), "{m}");
+        }
     }
 
     #[test]

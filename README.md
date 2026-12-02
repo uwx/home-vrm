@@ -488,7 +488,7 @@ categories clothing=9876 furniture=2490 mini_game=1034 category_id=702
            world_map=102 scene_entitlement=63 communication_id=37 arcade_game=29
 slots     Tors=4198 Legs=1370 Hat=1285 Feet=1180 Hands=1165 Glasses=347
           HeadPhones=221 Outfits=190 Hair=149 JewelLeftEar=93 JewelRightEar=69
-          FacialHair=26 JewelBothEars=3 Race=1
+          FacialHair=25 JewelBothEars=3 Head=2
 rigs      00000000-…-00000010-00000000 (male) 5052
           00000000-…-00000010-00000001 (female) 4824
 ```
@@ -641,6 +641,37 @@ slot (a three-slot outfit evicts a torso), and the preview is `GLTFLoader` on th
 produced GLB — no VRM-specific viewer needed to see geometry, since a VRM is a
 skinned GLB. three.js is loaded from unpkg, so the page needs network access even
 though the asset pipeline does not.
+
+**The picker opens on a complete avatar.** Home's body is not one mesh: the head,
+the bare hands (which include the whole bare arm) and the bare feet are ordinary
+catalogue items, and the body is covered by the starting clothes. `/config`
+returns five defaults per gender, preselected on load:
+
+| slot | male | female |
+|---|---|---|
+| Head | `…00090000` | `…01090000` |
+| Hands | `…00020000` Bare Hands | `…01020000` Bare Hands |
+| Feet | `…00050038` Bare Feet | `…01050055` Bare Feet |
+| Tors | `…00030000` T-Shirt | `…01030009` T-Shirt |
+| Legs | `…00040000` Jeans | `…01040000` Blue Jeans |
+
+There is no bare torso or legs mesh, so those two defaults are the clothing Home
+started with. They are ordinary selections: picking anything in a slot replaces
+its default and clicking one removes it. An `Outfits` item is a combined top and
+trousers, so it evicts both.
+
+Two catalogue quirks this needed fixing. The male head is catalogued as `Race`,
+which is now surfaced as a `Head` slot. The female head, `Female01_Head_DATA`, is
+filed under `FacialHair` (its model is `FEMALE01_HEAD`), so a female picker showed
+no head and offered her face as "facial hair"; both heads are now `Head` and named
+"Default Head".
+
+**Known gap: the face is white.** The head's skin material is
+`format: generated, source: MaleHeadColour`: the game synthesised the face
+texture at runtime from skin tone and features, so no archive contains it. The
+head keeps its nose, ears and lips but has no eyes or brows and no skin tone. The
+hands and feet carry real skin textures. The head is also bound rigidly to the
+`Head` bone, so there is no jaw or eye movement yet.
 
 **Selection builds immediately.** There is no separate Build step: a pick or
 unpick debounces 350 ms and rebuilds, with a dirty flag so a second change during

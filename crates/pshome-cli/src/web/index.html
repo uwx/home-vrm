@@ -156,15 +156,17 @@ resize();
 })();
 
 // --- data -----------------------------------------------------------------
-const SLOT_ORDER = ['Outfits','Tors','Legs','Feet','Hands','Hair','Hat','Glasses','HeadPhones','FacialHair','JewelLeftEar','JewelRightEar','JewelBothEars'];
+const SLOT_ORDER = ['Head','Outfits','Tors','Legs','Feet','Hands','Hair','Hat','Glasses','HeadPhones','FacialHair','JewelLeftEar','JewelRightEar','JewelBothEars'];
 
 async function load() {
   const [res, cfgRes] = await Promise.all([fetch('/manifest.json'), fetch('/config').catch(() => null)]);
   if (!res.ok) throw new Error('manifest ' + res.status);
   const m = await res.json();
+  let defaults = [];
   if (cfgRes && cfgRes.ok) {
     const cfg = await cfgRes.json();
     state.rig = cfg.rig;
+    defaults = cfg.defaults || [];
     if (cfg.gender && cfg.gender !== 'unspecified') {
       $('#count').dataset.gender = cfg.gender;
     }
@@ -177,8 +179,17 @@ async function load() {
     $('#count').textContent += ` · ${n} for this body`;
   }
 
+  // Open on a complete avatar: the head, bare hands and feet, and the starting
+  // clothes. Each is an ordinary selection, so picking anything in its slot
+  // replaces it and clicking it removes it.
+  for (const u of defaults) {
+    const it = state.byUuid.get(u);
+    if (it) state.selected.push(it);
+  }
   renderChips();
   render();
+  renderSelected();
+  if (state.selected.length) scheduleBuild(0);
 }
 
 /** Slot chips, counted over the items the current body can actually wear. */
@@ -209,7 +220,20 @@ function renderChips() {
 
 // --- selection & conflicts ------------------------------------------------
 function slotsOf(item) { return item.slots || []; }
-function conflict(a, b) { return slotsOf(a).some(s => slotsOf(b).includes(s)); }
+
+/** What an item physically covers. An outfit is a combined top and trousers
+ *  mesh, so wearing one on top of the default T-shirt and jeans would clip. */
+const COVERS = { Outfits: ['Tors', 'Legs'] };
+function covered(item) {
+  const out = new Set(slotsOf(item));
+  for (const s of slotsOf(item)) for (const c of (COVERS[s] || [])) out.add(c);
+  return out;
+}
+function conflict(a, b) {
+  const ca = covered(a);
+  for (const s of covered(b)) if (ca.has(s)) return true;
+  return false;
+}
 
 /** psho.me's proper name, else the catalogue tag, else the internal filename. */
 function displayName(item) { return item.name || item.tags || item.uuid; }

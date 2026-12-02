@@ -627,7 +627,10 @@ fn serve(args: &[String]) -> ExitCode {
             Some("00000000-00000000-00000010-00000001") => "female",
             Some(_) => "male",
             None => "unspecified",
-        }
+        },
+        // The head, bare hands/feet and starting clothes, in slot order, so the
+        // picker opens on a complete avatar instead of an empty stage.
+        "defaults": catalogue::defaults_for(gender).all(),
     })
     .to_string()
     .into_bytes();
