@@ -374,6 +374,17 @@ impl Tpose {
     }
 }
 
+/// The deltoid helper bones, siblings of the arm that the rig also weights the
+/// sleeve to. The female rig calls them `{side}ArmTwistHelper{1,2}`, the male
+/// `{side}Arm_Helper{1,2}`.
+fn arm_helpers(rig: &Rig, side: &str) -> Vec<usize> {
+    ["1", "2"]
+        .iter()
+        .flat_map(|n| [format!("{side}ArmTwistHelper{n}"), format!("{side}Arm_Helper{n}")])
+        .filter_map(|name| rig.index_of(&name))
+        .collect()
+}
+
 /// Merge a vertex's influences onto the arm.
 ///
 /// Helpers are retargeted to `arm` and summed with any existing arm weight, then
@@ -442,10 +453,7 @@ pub fn repair_arm_weights(mdl: &mut Mdl, rig: &Rig) -> usize {
         let (Some(arm), Some(sh)) = (rig.index_of(arm_name), rig.index_of(sh_name)) else {
             continue;
         };
-        let helpers: Vec<usize> = ["1", "2"]
-            .iter()
-            .filter_map(|n| rig.index_of(&format!("{side}ArmTwistHelper{n}")))
-            .collect();
+        let helpers = arm_helpers(rig, side);
 
         for e in mdl.elements.iter_mut() {
             let (Some(ii), Some(wi)) = (
@@ -672,5 +680,24 @@ mod tests {
         // Must not leak into the other arm or the spine.
         assert!(!st.contains(&rig.index_of("RightArm").unwrap()));
         assert!(!st.contains(&rig.index_of("Spine3").unwrap()));
+    }
+
+    /// The two skeletons name the deltoid helpers differently
+    /// (`LeftArmTwistHelper1` / `LeftArm_Helper1`). Looking up only the female
+    /// names meant the male sleeve was never moved onto the arm: the repair touched
+    /// 6 male vertices instead of 143, and the sleeve stayed behind as the arm rose.
+    #[test]
+    fn both_rigs_expose_two_arm_helpers_per_side() {
+        for rig in [&crate::rig::FEMALE, &crate::rig::MALE] {
+            for side in ["Left", "Right"] {
+                let h = arm_helpers(rig, side);
+                assert_eq!(h.len(), 2, "rig {:#x} {side}: {h:?}", rig.avatar_id);
+                // Siblings of the arm: same parent, not its children.
+                let arm = rig.index_of(&format!("{side}Arm")).unwrap();
+                for b in h {
+                    assert_eq!(rig.parent(b), rig.parent(arm));
+                }
+            }
+        }
     }
 }

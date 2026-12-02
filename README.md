@@ -611,7 +611,8 @@ rather than silently white.
 
 The embedded files are retail PlayStation Home 1.86 content. The game is
 abandonware and its developer, Sony's London Studio, is closed; these are the rig
-definitions the entire catalogue references — four skeletons, no art.
+definitions the entire catalogue references — four skeletons, no art. They come
+from the rig objects `…00000010-00000000` / `…00000001` (`SKELETON_V2/`).
 
 Verified end to end: the male skeleton suit resolves to `T034`, builds to 719,452
 bytes / 1,177 verts / 52 humanoid bones, and passes both oracles — Unity
@@ -738,11 +739,32 @@ The head is bound to the body skeleton through the engine's own bone mapping (th
 head rig's `mapping_bones`: `Spine3`, `Neck`, `Neck1`, `Head`, shoulders), so the
 neck keeps deforming with the head. There is no jaw or eye movement yet.
 
-**Head alignment.** The male head rig's root is already rotated by the body's
-`Spine3` pitch, and the earlier rigid attach by `Spine3` rotated it a second time:
-the male head sat pitched up and about 3 cm too far back (nose tip z 0.114 →
-0.145 once corrected). The female rig has no root rotation, so the old attach
-happened to be right for her and her head is unchanged.
+**Head alignment.** Both head rigs have a root pitched by a few degrees (5.5° on
+the female, 4.6° on the male), so their vertices are not in `Spine3`'s frame. A
+rigid attach by `Spine3` rotated the head a second time, pitching it up and
+pushing it back about 3 cm at the nose. The per-bone mapping above removes that
+for both genders.
+
+This was first "fixed" for the male only. The female looked unaffected because
+the embedded female head rig had been taken from a suit bundle, whose root has no
+rotation; with the canonical rig her head moves **+34.5 mm** forward (nose tip z
+0.081 → 0.117). See the next section for why the source file mattered.
+
+**The embedded skeletons are the rig objects', not a suit's.** A clothing
+bundle's own `.SKN` has the same id and bone lengths as the canonical rig but may
+be a *posed* variant. The male `MALE01_FULLBODYSUIT_DISCOBOT1.SKN`, which is what
+was first embedded (byte-identical), has a 72° elbow and a 61° hand twist that the
+plain male mesh does not (12 bones differ). Every build of plain male items
+therefore had a forearm pointing forward out of a straight mesh, and the sleeves,
+weighted to helper bones the repair did not know the names of
+(`LeftArm_Helper1`, not `LeftArmTwistHelper1`), stayed behind as the arm rose. The
+embedded female head, `FEMALE_HEAD_BASE.SKN`, lacked the root pitch.
+
+The canonical `SKELETON_V2/*.SKN` are byte-identical across all 19–20 copies of
+each rig object in the local corpus. The embedded female body and male head
+already matched them. A way to catch this again: for a bare-arm item, every arm
+joint should sit inside its own mesh. The female did; the male's hand joint was
+11 cm above its mesh.
 
 **Selection builds immediately.** There is no separate Build step: a pick or
 unpick debounces 350 ms and rebuilds, with a dirty flag so a second change during

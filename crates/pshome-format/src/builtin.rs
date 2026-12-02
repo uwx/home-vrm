@@ -5,11 +5,18 @@
 //! supply them: its `OBJECTS/` tree is metadata, and item archives mostly ship
 //! meshes and textures without a `.SKN` (bodysuit bundles are the exception).
 //!
-//! Provenance: PlayStation Home 1.86 retail content — `FEMALE01_FULLBODYSUIT_
-//! HOSTESSSET.SKN` and `MALE01_FULLBODYSUIT_DISCOBOT1.SKN` for the bodies,
-//! `FEMALE_HEAD_BASE.SKN` and `MALE_HEAD_BASE.SKN` for the head aux rigs. The
-//! game is abandoned and its developer is defunct; these are the rig definitions
-//! the whole catalogue references, not level or character art.
+//! Provenance: the rig objects `00000000-00000000-00000010-00000000` (male) and
+//! `…-00000001` (female), `SKELETON_V2/{MALE01,FEMALE01}_SKELETON.SKN` for the
+//! bodies and `{MALE01,FEMALE01}_FACE_SKELETON.SKN` for the head aux rigs. Every
+//! variant of those objects in the depot carries byte-identical copies. They are
+//! rig definitions the whole catalogue references, not level or character art.
+//!
+//! They must be these, not a skeleton lifted from a clothing bundle. A suit's own
+//! `.SKN` has the same id and bone lengths but is a *posed* variant: the male
+//! `MALE01_FULLBODYSUIT_DISCOBOT1.SKN` has a 72 degree elbow and a twisted hand
+//! that the plain male mesh does not (12 bones differ), and the female suit's head
+//! rig lacks the root pitch the real one has. Early versions embedded those, which
+//! bent the male arm out of its mesh and left the female head 3 cm off.
 //!
 //! Each is a raw `SK08` skeleton, parsed by [`crate::skn`] exactly like a file
 //! from disk, so the embedded path cannot drift from the file path.

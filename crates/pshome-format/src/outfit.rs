@@ -441,9 +441,8 @@ mod head_attach_tests {
 
     /// The head rig's `Head` joint must land on the body's `Head` joint.
     ///
-    /// Regression: attaching by `Spine3` alone put the *male* head rig's `Head`
-    /// joint about 3 cm off the body's, because that rig's root is already rotated.
-    /// (The female rig was unaffected, which is why this was missed at first.)
+    /// Regression: attaching by `Spine3` alone put the head rig's `Head` joint
+    /// about 3 cm off the body's, because the head rig's root is already pitched.
     #[test]
     fn the_head_joint_lands_on_the_body_head_joint() {
         for g in [Gender::Female, Gender::Male] {
@@ -461,17 +460,22 @@ mod head_attach_tests {
         }
     }
 
-    /// A vertex bound to the shared root keeps its offset from `Spine3`.
+    /// A vertex bound to the shared `Spine3` keeps its offset from it, measured in
+    /// each rig's own `Spine3` frame.
     #[test]
     fn a_spine3_vertex_keeps_its_offset_from_spine3() {
-        let p = pair(Gender::Female);
-        let body_pose = Pose::compose(&p.body_sk, p.body_rig);
-        let root = p.head_rig.index_of("Spine3").unwrap();
-        let s3 = p.body_rig.index_of("Spine3").unwrap();
-        let local = [0.01, 0.12, 0.03];
-        let got = position(&attach(&p, root, local));
-        let want = mat4_transform_point(&body_pose.world_matrix(s3), local);
-        assert!(close(got, want, 1e-4), "{got:?} vs {want:?}");
+        for g in [Gender::Female, Gender::Male] {
+            let p = pair(g);
+            let head_pose = Pose::compose(&p.head_sk, p.head_rig);
+            let body_pose = Pose::compose(&p.body_sk, p.body_rig);
+            let root = p.head_rig.index_of("Spine3").unwrap();
+            let s3 = p.body_rig.index_of("Spine3").unwrap();
+            let local = [0.01, 0.12, 0.03];
+            let got = position(&attach(&p, root, local));
+            let in_frame = mat4_transform_point(&mat4_inverse_affine(&head_pose.world_matrix(root)), local);
+            let want = mat4_transform_point(&body_pose.world_matrix(s3), in_frame);
+            assert!(close(got, want, 1e-4), "{g:?}: {got:?} vs {want:?}");
+        }
     }
 
     /// Face bones have no body counterpart; they must follow the `Head` joint.
@@ -521,18 +525,19 @@ mod head_attach_tests {
         assert_eq!(m.skeleton_id, p.body_rig.avatar_id);
     }
 
-    /// Why the male head moved and the female head did not.
+    /// Why a rigid attach by `Spine3` is wrong for both genders.
     ///
-    /// The female head rig's root has no rotation of its own, so its vertices are
-    /// in `Spine3`'s frame and the engine's mapping reduces to a rigid attach by
-    /// `Spine3`. The male head rig's root carries the body's `Spine3` pitch (its
-    /// vertices are already in a world-aligned frame), so attaching rigidly by
-    /// `Spine3` rotated the male head a second time: pitched it up and pushed it
-    /// back, about 3 cm at the nose. The per-bone mapping accounts for the root
-    /// rotation by construction.
+    /// A head rig's root carries a small pitch of its own (5.5 degrees on the
+    /// female rig, 4.6 on the male), so its vertices are not in `Spine3`'s frame.
+    /// Attaching rigidly by `Spine3` rotated the head a second time: pitched it up
+    /// and pushed it back, about 3 cm at the nose. The per-bone mapping accounts
+    /// for the root rotation by construction.
+    ///
+    /// (The female used to pass as "unaffected": the embedded female head rig came
+    /// from a suit bundle whose root had no rotation. The canonical rig from the
+    /// rig object, which every plain head item is authored against, does.)
     #[test]
-    fn only_the_male_head_rig_needs_more_than_a_rigid_spine3_attach() {
-        let mut worst = std::collections::HashMap::new();
+    fn both_head_rigs_need_more_than_a_rigid_spine3_attach() {
         for g in [Gender::Female, Gender::Male] {
             let p = pair(g);
             let head_pose = Pose::compose(&p.head_sk, p.head_rig);
@@ -549,14 +554,12 @@ mod head_attach_tests {
                     }
                 }
             }
-            worst.insert(format!("{g:?}"), max);
+            assert!(max > 1e-3, "{g:?}: a rigid attach would already be right ({max})");
 
             // Descendants resolve to a mapped ancestor, so face bones follow it too.
             let nul = p.head_rig.index_of("NULL").unwrap();
             assert_eq!(p.body_rig.name(skin[nul].0), "Head", "{g:?}");
         }
-        assert!(worst["Female"] < 1e-4, "female maps like a rigid attach: {worst:?}");
-        assert!(worst["Male"] > 1e-3, "male does not: {worst:?}");
     }
 
     /// Version-0x101 models (the ponytail hair) store two weights and four indices
