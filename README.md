@@ -311,6 +311,50 @@ compatibility shim, not a defect in the file: **exporting from the addon and
 re-importing its own output produces the identical 52 warnings** with the same
 52/55 assignment. Control experiment, not an assumption.
 
+## External validation (Unity + UniVRM)
+
+`tools/unity/VrmUnityCheck.cs` loads a `.vrm` with UniVRM in Unity batchmode, runs
+its own `Humanoid.Validate()`, builds the Avatar and writes a JSON report:
+
+```sh
+Unity.exe -batchmode -nographics -quit -projectPath <proj> \
+  -executeMethod VrmUnityCheck.Run -vrm out/outfit.vrm -out out/unity_report.json
+```
+
+UniVRM v0.131.4 on Unity 2022.3.22f1:
+
+| check | result |
+|---|---|
+| `Avatar.isHuman` | **true** |
+| `avatar_human_bones` | 52 |
+| humanoid missing | LeftEye, RightEye, Jaw (rig has no eye/jaw bones) |
+| `Humanoid.Validate()` | **0 errors, 0 warnings** |
+| renderers | 1 skinned (6,440 verts), **0 unskinned** |
+| renderer bones | 81 |
+| T-pose horizontal | true (hand dy = 0 both sides) |
+| bounds | 1.88 × 1.93 × 0.43 m |
+
+`Avatar.isHuman` is the property VRChat requires a VRM to produce, so two
+independent implementations now agree the file is a usable humanoid avatar — not
+merely structurally valid.
+
+### Setup notes that cost time
+
+* `Vrm10.LoadPathAsync(..., awaitCaller: new ImmediateCaller())` completes
+  synchronously. The default caller awaits frames that never tick in
+  `-batchmode` and hangs.
+* `ImmediateCaller` lives in `UniGLTF.Utils`, which is **not** auto-referenced:
+  the check needs its own `.asmdef` referencing `UniGLTF.Utils`, `UniGLTF`,
+  `VRM10`, `UniHumanoid`.
+* `Humanoid.Validation` fields are `Message` / `IsError`, capitalised.
+* The VRM 1.0 package is `VRM-….unitypackage` (`com.vrmc.vrm`);
+  `UniVRM-….unitypackage` is VRM 0.x only.
+
+Report convention: `tpose_left_outboard` and `tpose_right_outboard` both come out
+negative because Unity is left-handed with Z forward, unlike Blender. The
+magnitudes match Blender's 0.56172, so the pose is symmetric; the sign is a
+report convention, not a defect.
+
 ## Verification
 
 Every layer is checked against an independent implementation or by round-tripping
