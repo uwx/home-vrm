@@ -18,6 +18,10 @@ fn usage() -> ! {
 USAGE:
     pshome-cli skn <file.skn> [--rig female|male] [--force] [--all]
     pshome-cli mdl <file.mdl> [--streams]
+    pshome-cli dds <file.dds> [-o out.png]
+    pshome-cli glb <file.mdl> [--skn <file.skn>] -o <out.glb> [--corpus DIR]
+    pshome-cli vrm <file.mdl> --skn <file.skn> -o <out.vrm> [options]
+    pshome-cli outfit <a.mdl> <b.mdl> ... --skn <body.skn> -o <out.vrm> [options]
 
 ARGS:
     <file.skn>        SK08 skeleton to decode
@@ -27,6 +31,16 @@ ARGS:
 
     <file.mdl>        HM/MR04 model to decode
     --streams         print per-stream detail
+
+EXPORT OPTIONS (vrm / outfit):
+    --corpus <dir>    asset root for textures (auto-detected from the model path)
+    --name <text>     VRM meta name
+    --head-skn <file> head aux skeleton, required when head items are present
+    --no-tpose        leave the bind A-pose untouched (deviates from the VRM
+                      T-pose spec, but UniVRM still accepts it as a humanoid)
+    --tpose-pivot <p> shoulder | upperarm (default upperarm)
+                      upperarm: skeleton correct, deltoid folds
+                      shoulder: mesh smooth, arms ~11 cm too high
 
 EXIT:
     0  decoded and validated
@@ -706,7 +720,7 @@ fn export_glb(args: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() {
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         usage();
     }
     if args[0] != "skn" {

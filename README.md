@@ -427,40 +427,48 @@ rotations. The symptom was the opposite of intent — the left arm sank further 
 the right arm flipped upward — which is exactly the kind of thing a coordinate
 assertion catches and a visual glance might not.
 
-### Rotating about the clavicle, not the shoulder joint
+### There is no correct T-pose for this asset
 
 VRM's T-pose is **mandatory** (`tpose.md`: "VRM models must follow…"), and it
-specifies raising "only the upper arm bones directly to the side", so the *upper
-arm* must be horizontal.
+requires raising "only the upper arm bones directly to the side". PS Home ships
+an A-pose (~55°), so a rebake is unavoidable — and the geometry fights it.
 
-The first implementation rotated `LeftArm` and derived the angle from
-arm→hand. Two problems, visible in a close-up of the deltoid:
+Measured on the hostess bodysuit:
 
-1. **The sleeve does not follow.** PS Home weights most of the upper arm to
-   `LeftShoulder` (101 verts) and `Spine3` (246), leaving `LeftArm` only 24. So
-   rotating `LeftArm` swings the forearm out and leaves the sleeve behind,
-   producing a hard crease at the deltoid.
-2. **arm→hand is the wrong reference.** It forces the whole limb level and
-   leaves the upper arm tilted, which is not what the spec requires.
+* The deltoid is weighted to `LeftShoulder` (76 of 144 verts in the shoulder
+  band) and to `LeftArmTwistHelper1/2` (44) — and the helpers are children of
+  `LeftShoulder`, not `LeftArm`.
+* Those vertices sit at **x 0.082–0.173, while the arm joint is at x 0.156** —
+  i.e. mostly *inboard* of the joint.
 
-Fix: pivot at the **clavicle** (`LeftShoulder`), which carries the sleeve, and
-derive the rotation from **arm→forearm** so the upper arm lands exactly
-horizontal.
+So rotating about the joint folds the mesh, and rotating about the clavicle
+carries the whole shoulder mass but lifts the arm, because the clavicle root is
+at the sternum (x 0.017). Three variants, all accepted by UniVRM as humanoids:
 
-```text
-R = rotation_between(LeftForeArm - LeftArm, ±X)
-rotate the subtree rooted at LeftShoulder by R about LeftShoulder's position
-```
+| mode | `leftUpperArm` | mesh | spec |
+|---|---|---|---|
+| `--tpose-pivot upperarm` (default) | y 1.478, x 0.156 — correct | deltoid folds | T-pose |
+| `--tpose-pivot shoulder` | y **1.590** (chin height), x 0.092 | smooth | not a T-pose |
+| `--no-tpose` | bind pose | pristine | deviates |
 
-Measured after the fix: upper arm horizontal to <1 mm, hand 3.4 mm lower (the
-elbow keeps its natural bend), `Avatar.isHuman` still true, 0 validation errors.
+`upperarm` is the default: a wrong arm height permanently distorts the avatar's
+proportions and breaks the spec, whereas a folded deltoid is cosmetic and can be
+weight-painted in Blender. `--no-tpose` is worth knowing about because UniVRM
+still reports `avatar_is_human: true` with zero validation errors for the A-pose
+file — it is a valid humanoid, just not a T-posed one.
 
-`Pivot::UpperArm` remains available for comparison, but `Pivot::Shoulder` is the
-default because it is the only one that does not tear on these weights.
+The exporter also repaints the deltoid: weight moves from the clavicle and the
+twist helpers onto `LeftArm` across a lateral gradient, so the sleeve follows the
+arm instead of staying behind. That recovered only 29 of 144 vertices — the rest
+have no spare influence slot, and corrupting their weight sums would be worse
+than leaving them.
 
-Residual roughness is the source geometry: the avatar is 6,440 vertices for a
-whole body, so the arm silhouette is faceted. That is data quality, not the
-rebake — the A-pose render shows the same faceting.
+### The rotation reference
+
+The angle is derived from **arm→forearm**, not arm→hand. arm→hand forces the
+whole limb level and leaves the upper arm tilted; the spec's criterion is that
+the upper arm is horizontal, which arm→forearm satisfies directly (residual
+hand droop 3.4 mm, from the elbow's natural bend).
 
 ## Usage
 
