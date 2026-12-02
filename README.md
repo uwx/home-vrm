@@ -19,7 +19,7 @@ materials, textures, VRM humanoid map and a T-pose — exports to a **1.14 MB
 | M1 | MDL → glTF geometry + skin | done |
 | M1b | DDS/DXT → PNG, materials + textures in GLB | done |
 | M2 | VRM 1.0 extension + humanoid map + A-pose→T-pose | done |
-| M2b | MToon materials (currently plain glTF PBR) | not started |
+| M2b | Material mapping from `renderStateBits` (lit PBR, unlit for prelit) | done |
 | M3 | Catalogue manifest (14,340 objects, 9,876 clothing) | not started |
 | M4 | Webapp (three.js preview, slot UI) | not started |
 | M5 | QA | not started |
@@ -121,6 +121,48 @@ Known cosmetic defect: `material.filename` decodes one character short
 goes through `texture_hashes` — but it indicates that particular offset is
 misread by one byte.
 
+## Materials: why not MToon
+
+`VRMC_materials_mtoon` is **optional** in the VRM 1.0 spec — a VRM with only
+standard glTF materials is fully valid. It is also the wrong target here:
+
+| evidence | source |
+|---|---|
+| Avatar items use `default` (101), `skin` (48), `emissive` (34), `hair` (11) | census over 80 avatar MDLs |
+| **Zero** avatar materials use `prelit_*` | same |
+| `default.fx` = per-pixel program over colour/normal/specular/env, technique `AmbientAnd3PointLights` | HDK `dev/config/materials/*.fx` |
+
+That is continuous Blinn-Phong-like shading from three point lights plus
+ambient. MToon's defining features — a hard lit/shade step, rim light, matcap —
+are all absent. Standard glTF metallic-roughness (Unity's "Standard") is closer
+to the original than MToon would be. MToon remains an option later if a
+VTuber-stylised look is wanted; it is not needed for correctness.
+
+`prelit_*` is a different case: the lighting is baked into the texture, so a lit
+model double-lights it. Those map to `KHR_materials_unlit`. Across the corpus
+`prelit_*` is 85.7% of instances — but it covers environments and props, not
+avatars.
+
+### renderStateBits is the authority
+
+Do **not** infer blending from `srcBlend`/`dstBlend`: `default.fx` sets
+`BlendEnable=false` while the material still carries
+`srcBlend=SRC_ALPHA, dstBlend=INV_SRC_ALPHA`. Reading those fields marks every
+avatar surface as cut-out.
+
+`Home.Model.Load.dll` gives the real bits:
+
+| bit | mask | meaning |
+|---|---|---|
+| 0 | 1 | alpha blend |
+| 1 | 2 | alpha test |
+| 2 | 4 | z-write |
+| 3 | 8 | cull enabled → `doubleSided` is its inverse |
+
+On the hostess outfit `renderStateBits = 12` (z-write + cull) so all five
+materials are **opaque and single-sided**, except the martini glass at 13, which
+blends. That matches what the PS3 did.
+
 ## Verification
 
 Every layer is checked against an independent implementation or by round-tripping
@@ -140,6 +182,13 @@ One bug this caught: a naive BC3 decoder that lets the colour pass overwrite
 alpha silently destroys transparency. It went unnoticed on opaque normal maps and
 only showed up on hair and glass. `dds` keeps alpha for DXT5 and takes it from
 the colour block only for DXT1.
+
+A second one: the GLB JSON is assembled by string concatenation, and a raw string
+literal `r#","alphaMode":"BLEND"#` swallowed the JSON value's closing quote as
+its own delimiter, emitting `"BLEND}`. Every substring assertion passed; the file
+was unparseable. `build_full` now parses its own output with `serde_json` in
+debug builds, and the corpus test validates the whole document with a real
+parser rather than `contains`.
 
 Note on the preview render: the head appears noisy because this outfit's MDL
 contains only a hair shell — the head geometry belongs to the separate

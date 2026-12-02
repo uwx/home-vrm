@@ -66,6 +66,8 @@ struct Builder {
     materials: Vec<String>,
     /// filename -> texture index, to avoid embedding one image repeatedly.
     tex_cache: HashMap<String, usize>,
+    /// Set when any material emits `KHR_materials_unlit`.
+    uses_unlit: bool,
 }
 
 impl Builder {
@@ -78,6 +80,7 @@ impl Builder {
             textures: Vec::new(),
             materials: Vec::new(),
             tex_cache: HashMap::new(),
+            uses_unlit: false,
         }
     }
 
@@ -381,8 +384,24 @@ pub fn build_full(
                 .and_then(|(r, f)| r(f).map(|png| (f, png)))
                 .map(|(f, png)| b.push_texture(f, png));
 
+            let spec = crate::material::spec(mat);
+            // Fallback: a hair material that carries an alpha map but no alpha
+            // test still needs cutout, otherwise the silhouette is solid.
+            let alpha_mode = match spec.alpha {
+                crate::material::AlphaMode::Opaque
+                    if has_alpha && spec.shade == crate::material::ShadeClass::Hair =>
+                {
+                    crate::material::AlphaMode::Mask(0.5)
+                }
+                a => a,
+            };
+
             let mut m = String::from("{");
-            let mut pbr = String::from(r#""pbrMetallicRoughness":{"metallicFactor":0.0,"roughnessFactor":0.9"#);
+            let mut pbr = format!(
+                r#""pbrMetallicRoughness":{{"metallicFactor":{},"roughnessFactor":{}"#,
+                fmt(spec.metallic),
+                fmt(spec.roughness)
+            );
             if let Some(ti) = base {
                 pbr.push_str(&format!(r#","baseColorTexture":{{"index":{ti}}}"#));
             }
@@ -391,10 +410,28 @@ pub fn build_full(
             if let Some(ti) = nrm {
                 m.push_str(&format!(r#","normalTexture":{{"index":{ti}}}"#));
             }
-            if has_alpha {
-                m.push_str(r#","alphaMode":"MASK","alphaCutoff":0.5"#);
+            if spec.emissive {
+                m.push_str(r#","emissiveFactor":[1,1,1]"#);
             }
-            m.push_str(r#","doubleSided":true"#);
+            match alpha_mode {
+                crate::material::AlphaMode::Opaque => {}
+                crate::material::AlphaMode::Mask(cutoff) => {
+                    m.push_str(&format!(r#","alphaMode":"MASK","alphaCutoff":{}"#, fmt(cutoff)));
+                }
+                crate::material::AlphaMode::Blend => {
+                    // Note the doubled quote: a raw string `r#"..."#` would
+                    // otherwise consume the closing quote of the JSON value as
+                    // its own delimiter.
+                    m.push_str(r#","alphaMode":"BLEND""#);
+                }
+            }
+            if spec.double_sided {
+                m.push_str(r#","doubleSided":true"#);
+            }
+            if spec.unlit {
+                m.push_str(r#","extensions":{"KHR_materials_unlit":{}}"#);
+                b.uses_unlit = true;
+            }
             m.push('}');
             let mi = b.materials.len();
             b.materials.push(m);
@@ -501,15 +538,33 @@ pub fn build_full(
     }
     json.push_str(&format!(r#""buffers":[{{"byteLength":{}}}]}}"#, bin.len()));
 
-    // Splice the extension in before the closing brace so `extensionsUsed` and
-    // `extensions` land at the document root.
-    if let Some(vrm) = vrm {
+    // Extension bookkeeping must land at the document root, after `buffers`.
+    let mut used: Vec<&str> = Vec::new();
+    if b.uses_unlit {
+        used.push("KHR_materials_unlit");
+    }
+    if vrm.is_some() {
+        used.push("VRMC_vrm");
+    }
+    if !used.is_empty() {
         let tail = json.pop(); // '}'
         debug_assert_eq!(tail, Some('}'));
-        json.push_str(&format!(
-            r#","extensionsUsed":["VRMC_vrm"],"extensions":{{"VRMC_vrm":{vrm}}}}}"#
-        ));
+        let list: Vec<String> = used.iter().map(|s| format!("\"{s}\"")).collect();
+        json.push_str(&format!(r#","extensionsUsed":[{}]"#, list.join(",")));
+        if let Some(v) = vrm {
+            json.push_str(&format!(r#","extensions":{{"VRMC_vrm":{v}}}"#));
+        }
+        json.push('}');
     }
+
+    // Self-check: the JSON is assembled by string concatenation, which has
+    // already produced one unterminated string that shipped a corrupt GLB.
+    // Parsing our own output turns that class of bug into an immediate failure.
+    debug_assert!(
+        serde_json::from_str::<serde_json::Value>(&json).is_ok(),
+        "GLB JSON is malformed: {}",
+        &json[..json.len().min(400)]
+    );
 
     let mut json_bytes = json.into_bytes();
     while json_bytes.len() % 4 != 0 {

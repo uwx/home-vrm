@@ -6,6 +6,7 @@
 
 pub mod dds;
 pub mod gltf;
+pub mod material;
 pub mod mdl;
 pub mod png;
 pub mod pose;

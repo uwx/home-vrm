@@ -279,6 +279,48 @@ fn vrm_build_declares_extension_and_required_bones() {
 }
 
 #[test]
+fn vrm_json_parses_and_materials_are_lit() {
+    let Some(root) = corpus() else { return };
+    let mb = std::fs::read(root.join(AVATAR_MDL)).unwrap();
+    let sb = std::fs::read(root.join(AVATAR_SKN)).unwrap();
+    let m = mdl::parse(&mb).unwrap();
+    let rig = pshome_format::rig::Rig::for_avatar_id(m.skeleton_id).unwrap();
+    let sk = skn::parse_with_rig(&sb, rig).unwrap();
+    let pose = Pose::compose(&sk, rig);
+    let ext = pshome_format::vrm::extension_json(rig, &pshome_format::vrm::Meta::default());
+    let glb = pshome_format::gltf::build_full(&m, Some((&sk, rig, &pose)), None, Some(&ext));
+
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+    // A real parser, not substring checks: an unterminated string once shipped a
+    // corrupt GLB that every substring assertion happily passed.
+    let v: serde_json::Value = serde_json::from_str(json).expect("GLB JSON must parse");
+
+    let mats = v["materials"].as_array().expect("materials array");
+    assert_eq!(mats.len(), m.elements.len(), "one material per element");
+    for (i, mt) in mats.iter().enumerate() {
+        assert!(
+            mt["extensions"]["KHR_materials_unlit"].is_null(),
+            "avatar material {i} must be lit, not unlit"
+        );
+        let metal = mt["pbrMetallicRoughness"]["metallicFactor"].as_f64().unwrap();
+        assert_eq!(metal, 0.0, "material {i} metallic");
+        let mode = mt["alphaMode"].as_str().unwrap_or("OPAQUE");
+        assert!(
+            ["OPAQUE", "MASK", "BLEND"].contains(&mode),
+            "material {i} has unexpected alphaMode {mode}"
+        );
+    }
+
+    // The humanoid map must be an object of {node: int}.
+    let hb = &v["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"];
+    assert_eq!(hb.as_object().unwrap().len(), 52);
+    for (name, bone) in hb.as_object().unwrap() {
+        assert!(bone["node"].as_u64().is_some(), "{name} missing node index");
+    }
+}
+
+#[test]
 fn glb_export_is_well_formed() {
     let Some(root) = corpus() else { return };
     let mb = std::fs::read(root.join(AVATAR_MDL)).unwrap();
