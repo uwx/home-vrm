@@ -4,6 +4,7 @@
 //! Every layout constant here was derived empirically and is asserted at
 //! parse time; see `skn` for the derivation notes.
 
+pub mod catalogue;
 pub mod dds;
 pub mod gltf;
 pub mod material;

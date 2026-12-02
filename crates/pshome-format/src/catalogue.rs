@@ -1,0 +1,388 @@
+//! Object catalogue parsing and manifest generation.
+//!
+//! `OBJECTCATALOGUE_*.xml` from PSHomeCacheDepot lists every catalogued object
+//! with its category, clothing slot set, target rig and display tags. It is the
+//! join that turns "9,876 clothing items" into a pickable wardrobe.
+//!
+//! The `<clothing>` element is a **space-separated set of slots**, not a single
+//! value: `Tors Legs Feet` is one item covering three. The builder therefore has
+//! to solve non-overlapping coverage, which is why slots are expanded here.
+
+use quick_xml::events::Event;
+use quick_xml::Reader;
+
+/// Canonical clothing slots.
+pub const SLOTS: &[&str] = &[
+    "Tors",
+    "Legs",
+    "Feet",
+    "Hands",
+    "Hat",
+    "Glasses",
+    "HeadPhones",
+    "Hair",
+    "FacialHair",
+    "JewelLeftEar",
+    "JewelRightEar",
+    "JewelBothEars",
+    "Outfits",
+    "Race",
+];
+
+/// Map the catalogue's own spellings onto canonical slots.
+///
+/// The corpus contains a few strays — `Torso` (5 items), lowercase `hat` (1) —
+/// which would silently vanish from a picker that only knew the canonical set.
+pub fn normalize_slot(raw: &str) -> Option<&'static str> {
+    let key = raw.trim().to_ascii_lowercase();
+    Some(match key.as_str() {
+        "tors" | "torso" => "Tors",
+        "legs" => "Legs",
+        "feet" => "Feet",
+        "hands" => "Hands",
+        "hat" => "Hat",
+        "glasses" => "Glasses",
+        "headphones" => "HeadPhones",
+        "hair" => "Hair",
+        "facialhair" => "FacialHair",
+        "jewellefttier" | "jewelleftear" => "JewelLeftEar",
+        "jewelrighttier" | "jewelrightear" => "JewelRightEar",
+        "jewelbothears" => "JewelBothEars",
+        "outfits" => "Outfits",
+        "race" => "Race",
+        _ => return None,
+    })
+}
+
+/// Child elements that describe an object but are not its category.
+fn is_metadata(tag: &str) -> bool {
+    matches!(
+        tag,
+        "targetable"
+            | "portable"
+            | "entitlement_id"
+            | "tags"
+            | "rigs"
+            | "reward"
+            | "price"
+            | "bundle"
+            | "equivalent_to"
+            | "clothing"
+    )
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    pub uuid: String,
+    /// `clothing`, `furniture`, `mini_game`, …
+    pub category: String,
+    /// Canonical slots this item covers (empty for non-clothing).
+    pub slots: Vec<String>,
+    /// Target rig UUIDs.
+    pub rigs: Vec<String>,
+    /// Display name from `<tags lang="…">`.
+    pub tags: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Catalogue {
+    pub items: Vec<Item>,
+    /// Slot tokens that did not map to a canonical slot.
+    pub unknown_slots: Vec<String>,
+}
+
+pub fn parse(xml: &str) -> Result<Catalogue, String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+
+    let mut out = Catalogue::default();
+    let mut cur: Option<Item> = None;
+    let mut text_of: Option<String> = None;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = e.name().as_ref().to_string();
+                if name == "object" {
+                    let mut uuid = String::new();
+                    for a in e.attributes().flatten() {
+                        if a.key.as_ref() == "uuid" {
+                            uuid = a.value.to_string();
+                        }
+                    }
+                    cur = Some(Item { uuid, ..Default::default() });
+                } else if let Some(item) = cur.as_mut() {
+                    // The category is the element's *name*, not its text: some
+                    // categories are self-closing (`<mini_game/>`) and never emit
+                    // text at all, which silently dropped 1,063 items.
+                    if name != "clothing" && !is_metadata(&name) && item.category.is_empty() {
+                        item.category = name.clone();
+                    }
+                }
+                text_of = Some(name);
+            }
+            Ok(Event::Empty(e)) => {
+                // Self-closing category elements (`<mini_game/>`) arrive here, not
+                // as Start/End. Missing them dropped 1,063 objects.
+                let name = e.name().as_ref().to_string();
+                if let Some(item) = cur.as_mut() {
+                    if name != "clothing" && !is_metadata(&name) && item.category.is_empty() {
+                        item.category = name;
+                    }
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if let (Some(item), Some(field)) = (cur.as_mut(), text_of.as_deref()) {
+                    let raw: &str = t.as_ref();
+                    let text = quick_xml::escape::unescape(raw)
+                        .map_err(|e| format!("text: {e}"))?;
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        match field {
+                            "clothing" => {
+                                if item.category.is_empty() {
+                                    item.category = "clothing".to_string();
+                                }
+                                for tok in text.split_whitespace() {
+                                    match normalize_slot(tok) {
+                                        Some(s) => {
+                                            if !item.slots.iter().any(|x| x == s) {
+                                                item.slots.push(s.to_string());
+                                            }
+                                        }
+                                        None => out.unknown_slots.push(tok.to_string()),
+                                    }
+                                }
+                            }
+                            "tags" => item.tags = text.to_string(),
+                            "rigs" => {
+                                item.rigs = text
+                                    .split_whitespace()
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                            }
+                            other => {
+                                // The first non-metadata child element names the category.
+                                if item.category.is_empty() && !is_metadata(other) {
+                                    item.category = other.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                if e.name().as_ref() == "object" {
+                    if let Some(item) = cur.take() {
+                        if !item.uuid.is_empty() {
+                            out.items.push(item);
+                        }
+                    }
+                }
+                text_of = None;
+            }
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(e) => return Err(format!("xml: {e}")),
+        }
+    }
+    Ok(out)
+}
+
+impl Catalogue {
+    /// Count of items per category.
+    pub fn by_category(&self) -> Vec<(String, usize)> {
+        let mut m = std::collections::BTreeMap::new();
+        for i in &self.items {
+            *m.entry(i.category.clone()).or_insert(0) += 1;
+        }
+        let mut v: Vec<_> = m.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v
+    }
+
+    /// Count of items per canonical slot.
+    pub fn by_slot(&self) -> Vec<(String, usize)> {
+        let mut m = std::collections::BTreeMap::new();
+        for i in &self.items {
+            for s in &i.slots {
+                *m.entry(s.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut v: Vec<_> = m.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v
+    }
+
+    /// Count of clothing items per rig UUID.
+    pub fn by_rig(&self) -> Vec<(String, usize)> {
+        let mut m = std::collections::BTreeMap::new();
+        for i in &self.items {
+            if i.category != "clothing" {
+                continue;
+            }
+            for r in &i.rigs {
+                *m.entry(r.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut v: Vec<_> = m.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v
+    }
+
+    /// Serialise a manifest. Items are emitted one per line so the file stays
+    /// diffable and streamable in a browser.
+    pub fn to_json(&self) -> String {
+        let mut s = String::with_capacity(self.items.len() * 160);
+        s.push_str("{\n");
+        s.push_str(&format!("  \"count\": {},\n", self.items.len()));
+        s.push_str(&format!(
+            "  \"clothing\": {},\n",
+            self.items.iter().filter(|i| i.category == "clothing").count()
+        ));
+        s.push_str("  \"categories\": {");
+        let cats: Vec<String> = self
+            .by_category()
+            .into_iter()
+            .map(|(k, v)| format!("\"{}\": {}", esc(&k), v))
+            .collect();
+        s.push_str(&cats.join(", "));
+        s.push_str("},\n  \"slots\": {");
+        let slots: Vec<String> = self
+            .by_slot()
+            .into_iter()
+            .map(|(k, v)| format!("\"{}\": {}", esc(&k), v))
+            .collect();
+        s.push_str(&slots.join(", "));
+        s.push_str("},\n  \"rigs\": {");
+        let rigs: Vec<String> = self
+            .by_rig()
+            .into_iter()
+            .map(|(k, v)| format!("\"{}\": {}", esc(&k), v))
+            .collect();
+        s.push_str(&rigs.join(", "));
+        s.push_str("},\n  \"items\": [\n");
+        for (n, i) in self.items.iter().enumerate() {
+            let slots: Vec<String> = i.slots.iter().map(|x| format!("\"{}\"", esc(x))).collect();
+            let rigs: Vec<String> = i.rigs.iter().map(|x| format!("\"{}\"", esc(x))).collect();
+            s.push_str(&format!(
+                "    {{\"uuid\": \"{}\", \"category\": \"{}\", \"slots\": [{}], \"rigs\": [{}], \"tags\": \"{}\"}}{}\n",
+                esc(&i.uuid),
+                esc(&i.category),
+                slots.join(", "),
+                rigs.join(", "),
+                esc(&i.tags),
+                if n + 1 == self.items.len() { "" } else { "," }
+            ));
+        }
+        s.push_str("  ]\n}\n");
+        s
+    }
+}
+
+fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"<?xml version="1.0"?>
+<object_catalogue>
+  <object uuid="00000000-00000000-00000000-0000000B">
+    <targetable />
+    <portable />
+    <furniture>Appliance</furniture>
+    <tags lang="en-GB">Bubble Machine</tags>
+  </object>
+  <object uuid="00000000-00000000-00000000-00010001">
+    <clothing> Hair </clothing>
+    <rigs>00000000-00000000-00000010-00000000</rigs>
+    <tags lang="en-GB">Spiky</tags>
+  </object>
+  <object uuid="00000000-00000000-00000000-00010002">
+    <clothing>Tors Legs Feet</clothing>
+    <rigs>00000000-00000000-00000010-00000001</rigs>
+  </object>
+</object_catalogue>"#;
+
+    #[test]
+    fn parses_categories_slots_and_rigs() {
+        let c = parse(SAMPLE).unwrap();
+        assert_eq!(c.items.len(), 3);
+        assert_eq!(c.items[0].category, "furniture");
+        assert!(c.items[0].slots.is_empty());
+        assert_eq!(c.items[0].tags, "Bubble Machine");
+
+        assert_eq!(c.items[1].category, "clothing");
+        assert_eq!(c.items[1].slots, vec!["Hair"]);
+        assert_eq!(c.items[1].rigs.len(), 1);
+        assert_eq!(c.items[1].tags, "Spiky");
+
+        // Multi-slot coverage is expanded, not treated as one slot.
+        assert_eq!(c.items[2].slots, vec!["Tors", "Legs", "Feet"]);
+    }
+
+    #[test]
+    fn aggregates_match_the_items() {
+        let c = parse(SAMPLE).unwrap();
+        assert_eq!(c.by_category()[0], ("clothing".to_string(), 2));
+        let slots = c.by_slot();
+        assert!(slots.contains(&("Tors".to_string(), 1)));
+        assert!(slots.contains(&("Hair".to_string(), 1)));
+        assert_eq!(c.by_rig().len(), 2);
+    }
+
+    #[test]
+    fn normalises_stray_spellings() {
+        assert_eq!(normalize_slot("Torso"), Some("Tors"));
+        assert_eq!(normalize_slot("hat"), Some("Hat"));
+        assert_eq!(normalize_slot("HEADPHONES"), Some("HeadPhones"));
+        assert_eq!(normalize_slot("nonsense"), None);
+    }
+
+    #[test]
+    fn records_unknown_slot_tokens() {
+        let xml = r#"<object_catalogue>
+          <object uuid="u1"><clothing>Tors Wizardry</clothing></object>
+        </object_catalogue>"#;
+        let c = parse(xml).unwrap();
+        assert_eq!(c.items[0].slots, vec!["Tors"]);
+        assert_eq!(c.unknown_slots, vec!["Wizardry"]);
+    }
+
+    #[test]
+    fn self_closing_category_is_detected() {
+        // `<mini_game/>` arrives as Event::Empty, never as Start+Text. Missing it
+        // dropped 1,063 real objects from the manifest.
+        let xml = r#"<object_catalogue>
+          <object uuid="u1"><targetable /><mini_game /></object>
+        </object_catalogue>"#;
+        let c = parse(xml).unwrap();
+        assert_eq!(c.items[0].category, "mini_game");
+    }
+
+    #[test]
+    fn json_is_structurally_sane() {
+        let c = parse(SAMPLE).unwrap();
+        let j = c.to_json();
+        assert!(j.starts_with("{\n  \"count\": 3,"));
+        assert!(j.contains("\"clothing\": 2,"));
+        assert!(j.contains("\"Tors\": 1"));
+        assert!(j.trim_end().ends_with('}'));
+    }
+}
