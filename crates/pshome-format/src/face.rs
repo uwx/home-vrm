@@ -25,6 +25,81 @@ pub struct FaceLayer {
     pub opacity: f32,
 }
 
+/// One makeup layer the character creator can enable.
+///
+/// Named only from where the exported head shows them: each was painted on its
+/// own and rendered. The two thin curves sit under and above the lids, the wide
+/// band across the upper eyes, and `lip_nose_band` covers the nose and mouth.
+/// **No blusher has been identified**: the mask that looked like cheek discs when
+/// flattened lands on the face's midline once mapped, so a cheek layer is still
+/// missing and is not guessed at.
+#[derive(Clone, Copy, Debug)]
+pub struct Makeup {
+    /// Name the CLI and picker use.
+    pub name: &'static str,
+    /// Archive hash of the mask in `COREDATA.BAR`.
+    pub hash: u32,
+    /// Which palette channel carries coverage: 1 = red, 2 = green, 3 = blue.
+    pub channel: u8,
+    /// sRGB tint at full opacity, 0-1.
+    pub colour: [f32; 3],
+}
+
+pub const MAKEUP: &[Makeup] = &[
+    // Thin lines along the lid margins.
+    Makeup { name: "eyeliner", hash: 0xAD45_ADFC, channel: 3, colour: [0.08, 0.05, 0.04] },
+    Makeup { name: "eyeliner_upper", hash: 0xEC09_8631, channel: 1, colour: [0.08, 0.05, 0.04] },
+    // A band over the upper eyelid.
+    Makeup { name: "eyeshadow", hash: 0x1817_8FF3, channel: 2, colour: [0.35, 0.25, 0.30] },
+    // The mid-face band, nose and lips.
+    Makeup { name: "lip_nose_band", hash: 0x3959_6589, channel: 2, colour: [0.72, 0.36, 0.34] },
+];
+
+/// Whether a texture is a head skin map, the only thing makeup is painted on.
+pub fn is_head_map(texture: &str) -> bool {
+    let n = crate::shared::basename(texture).to_ascii_lowercase();
+    n.contains("skin_head")
+}
+
+/// The makeup layer with that name, if it is one.
+pub fn makeup_named(name: &str) -> Option<&'static Makeup> {
+    MAKEUP.iter().find(|m| m.name.eq_ignore_ascii_case(name))
+}
+
+/// Blend `colour` over the image where `mask` covers, reading the mask's own
+/// palette channel. Scale is nearest-neighbour, like [`composite`].
+pub fn composite_channel(
+    rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    mask: &Agf,
+    channel: u8,
+    colour: [f32; 3],
+    opacity: f32,
+) {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return;
+    }
+    let (mw, mh) = (mask.width as usize, mask.height as usize);
+    let tint = colour.map(|c| c.clamp(0.0, 1.0) * 255.0);
+    let ch = channel.clamp(1, 3) as usize;
+    for y in 0..height {
+        let src = &mask.indices[(y * mh / height) * mw..][..mw];
+        for x in 0..width {
+            let i = src[x * mw / width] as usize;
+            let a = (mask.palette.get(i).map(|p| p[ch]).unwrap_or(0) as f32 / 255.0 * opacity)
+                .clamp(0.0, 1.0);
+            if a == 0.0 {
+                continue;
+            }
+            let px = &mut rgba[(y * width + x) * 4..][..3];
+            for c in 0..3 {
+                px[c] = (px[c] as f32 * (1.0 - a) + tint[c] * a).round() as u8;
+            }
+        }
+    }
+}
+
 /// The menus list the styles (Thin, Monobrow, Normal, Thick; the female has Drawn
 /// instead of Monobrow) and a palette, but name no default, so "Normal" in dark
 /// brown is a choice. The colour is the midpoint of the `browndark` swatch's two

@@ -31,6 +31,9 @@ pub struct Look {
     /// A character-creator preset, as the game's own facial control values. The
     /// expressions are evaluated at export and baked into the head's morphs.
     pub face: Vec<(usize, f32)>,
+    /// Makeup layers to paint on the head, as `(layer, 0-1 strength)`. The mask
+    /// hashes live in `face::MAKEUP`; their coverage is the game's own.
+    pub makeup: Vec<(&'static str, f32)>,
     /// The expression set to evaluate `face` against.
     pub face_sex: pshome_format::face_eval::Sex,
 }
@@ -85,6 +88,25 @@ impl Look {
                     .filter(|p: &f32| p.is_finite() && (-100.0..=100.0).contains(p))
                     .ok_or("--body-width expects a percentage from -100 (thin) to 100 (fat)")?;
                 self.body_width = pct / 100.0;
+            }
+            "--makeup" => {
+                // `layer[=strength][,layer...]`; a bare name means full strength.
+                let s = v.ok_or("--makeup expects layer[=strength][,layer...]")?;
+                let mut out: Vec<(&'static str, f32)> = Vec::new();
+                for part in s.split(',').filter(|p| !p.is_empty()) {
+                    let (name, strength) = match part.split_once('=') {
+                        Some((n, v)) => (n, v.parse::<f32>().map_err(|_| format!("bad strength in {part:?}"))?),
+                        None => (part, 1.0),
+                    };
+                    let layer = face::makeup_named(name.trim())
+                        .ok_or_else(|| format!("unknown makeup {name:?}; the creator has {:?}",
+                            face::MAKEUP.iter().map(|m| m.name).collect::<Vec<_>>()))?;
+                    if !(0.0..=1.0).contains(&strength) {
+                        return Err(format!("--makeup strength {strength} is outside 0..1"));
+                    }
+                    out.push((layer.name, strength));
+                }
+                self.makeup = out;
             }
             "--face" => {
                 // `CONTROL=VALUE` pairs, comma separated, in the game's -1..1 units.
@@ -143,6 +165,11 @@ impl Index {
     /// Decoded bytes for `name` from the user's archives, when installed.
     fn game_bytes(&self, name: &str) -> Option<Vec<u8>> {
         self.game.as_ref().and_then(|g| g.read(name))
+    }
+
+    /// Bytes for an archive entry addressed by hash, from one named archive.
+    fn game_bytes_key(&self, hash: u32, archive: &str) -> Option<Vec<u8>> {
+        self.game.as_ref().and_then(|g| g.read_hash(archive, hash))
     }
 
     pub fn with_look(mut self, look: Look) -> Self {
@@ -214,6 +241,31 @@ impl Index {
             if let Some(mask) = mask {
                 let colour = self.look.brow.unwrap_or(layer.colour);
                 face::composite(&mut img.rgba, img.width as usize, img.height as usize, &mask, colour, layer.opacity);
+            }
+        }
+        // Makeup goes on the head map only, and after the brows so a strong
+        // eyeshadow does not tint them.
+        if face::is_head_map(name) {
+            for &(layer, strength) in &self.look.makeup {
+                let Some(m) = face::makeup_named(layer) else { continue };
+                let mask = self
+                    .game_bytes_key(m.hash, "COREDATA.BAR")
+                    .and_then(|b| agf::parse(&b).ok());
+                let Some(mask) = mask else {
+                    if !self.warned_style.replace(true) {
+                        eprintln!("warning: makeup mask {layer} is not in the archives; skipping");
+                    }
+                    continue;
+                };
+                face::composite_channel(
+                    &mut img.rgba,
+                    img.width as usize,
+                    img.height as usize,
+                    &mask,
+                    m.channel,
+                    m.colour,
+                    strength,
+                );
             }
         }
         if let Some(map) = alpha

@@ -53,6 +53,9 @@ EXPORT OPTIONS (vrm / outfit):
     --face <pairs>    facial controls as CONTROL=VALUE[,CONTROL=VALUE], in the
                       game's -1..1 units; evaluated and baked into the head's
                       morphs (try `pshome-cli face female 41=-0.5` to explore)
+    --makeup <list>   makeup to paint on the head: eyeliner, eyeliner_upper,
+                      eyeshadow, blusher; `name[=0..1]`, comma separated. Needs
+                      --game-dir, since the masks live in COREDATA.BAR
 
 EXIT:
     0  decoded and validated
@@ -401,7 +404,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" => {
+            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -1295,7 +1298,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" => {
+            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -2002,7 +2005,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" => {
+            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);

@@ -5,7 +5,7 @@ use std::{collections::HashMap, fs, path::Path};
 struct Entry { offset: usize, size: usize, stored: usize, method: u32 }
 
 /// An in-memory BAR archive. SBAR/encrypted entries are not supported.
-pub struct Bar { data: Vec<u8>, entries: HashMap<u32, Entry>, flags: u32 }
+pub struct Bar { data: Vec<u8>, entries: HashMap<u32, Entry>, flags: u32, name: Option<String> }
 
 /// The game's case-insensitive, slash-normalized 32-bit path hash.
 pub fn path_hash(path: &str) -> u32 {
@@ -22,7 +22,49 @@ impl Bar {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
         let data = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        Self::parse(data)
+        let mut bar = Self::parse(data)?;
+        bar.name = path.file_name().and_then(|n| n.to_str()).map(str::to_string);
+        Ok(bar)
+    }
+
+    /// The file name this archive was opened from, when it came from disk.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Read an entry by its stored hash. Textures are addressed this way when
+    /// the archive keeps no path for them.
+    pub fn read_hash(&self, hash: u32) -> Result<Option<Vec<u8>>, String> {
+        let Some(e) = self.entries.get(&hash) else { return Ok(None) };
+        let len = if e.stored == 0 { e.size } else { e.stored };
+        let input = &self.data[e.offset..e.offset + len];
+        if e.method == 3 { return Err("encrypted BAR entry is unsupported".into()); }
+        let out = if e.stored == 0 { input.to_vec() } else { match e.method {
+            0 => inflate(input, self.flags & 2 != 0, e.size)?,
+            1 => input.to_vec(),
+            2 => {
+                let mut out = Vec::new(); let mut pos = 0;
+                while pos < input.len() {
+                    let h = input.get(pos..pos + 4).ok_or("truncated EdgeZLib chunk header")?;
+                    let source = u16::from_be_bytes([h[0],h[1]]) as usize;
+                    let stored = u16::from_be_bytes([h[2],h[3]]) as usize;
+                    pos += 4;
+                    let chunk = input.get(pos..pos + stored).ok_or("truncated EdgeZLib chunk")?;
+                    if source == 0 || stored == 0 || out.len().checked_add(source).filter(|&n| n <= e.size).is_none() { return Err("invalid EdgeZLib chunk size".into()); }
+                    if stored == source { out.extend_from_slice(chunk); } else {
+                        let decoded = inflate(chunk, true, source)?;
+                        if decoded.len() != source { return Err("EdgeZLib chunk size mismatch".into()); }
+                        out.extend_from_slice(&decoded);
+                    }
+                    pos += stored;
+                }
+                out
+            },
+            3 => return Err("encrypted BAR entry is unsupported".into()),
+            _ => unreachable!(),
+        }};
+        if out.len() != e.size { return Err(format!("BAR entry size mismatch: expected {}, got {}", e.size, out.len())); }
+        Ok(Some(out))
     }
 
     pub fn parse(data: Vec<u8>) -> Result<Self, String> {
@@ -54,7 +96,7 @@ impl Bar {
             if offset.checked_add(len).filter(|&n| n <= data.len()).is_none() { return Err(format!("BAR entry {hash:08x} outside archive")); }
             if entries.insert(hash, Entry { offset, size, stored, method: packed & 3 }).is_some() { return Err(format!("duplicate BAR path hash {hash:08x}")); }
         }
-        Ok(Self { data, entries, flags })
+        Ok(Self { data, entries, flags, name: None })
     }
 
     /// Read a path by hash, returning `None` when it is absent.

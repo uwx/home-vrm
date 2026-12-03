@@ -62,6 +62,16 @@ impl GameTextures {
         self.hits.get()
     }
 
+    /// Bytes for an archive entry by hash, from the named archive only. The
+    /// makeup masks have no stored path, so they are addressed by hash.
+    pub fn read_hash(&self, archive: &str, hash: u32) -> Option<Vec<u8>> {
+        self.bars
+            .borrow()
+            .iter()
+            .find(|b| b.name() == Some(archive))
+            .and_then(|b| b.read_hash(hash).ok().flatten())
+    }
+
     /// Texture bytes for a model-supplied name, or `None` when no archive has it.
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
         let rel = name.trim_start_matches(['\\', '/']).replace('\\', "/");

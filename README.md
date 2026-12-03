@@ -1079,6 +1079,27 @@ hashed - no directory walk. Walking `USRDIR` would be minutes of I/O over ~300k
 files, and the models already carry full paths. Loose files still win when
 present, so a corpus and a game install can be combined.
 
+### Makeup
+
+`--makeup eyeliner,eyeshadow` paints the character creator's makeup onto the
+head map. The masks live in `COREDATA.BAR`, so this needs `--game-dir`:
+
+| layer | mask | coverage | where it lands |
+|---|---|---|---|
+| `eyeliner` | `AD45ADFC` (blue) | 1.7% | lower lid line |
+| `eyeliner_upper` | `EC098631` (red) | 0.7% | upper lid line |
+| `eyeshadow` | `18178FF3` (green) | 21.6% | band over the eyes |
+| `lip_nose_band` | `39596589` (green) | 9.4% | nose and mouth |
+
+Named by exporting each on its own and rendering it, not from the flattened
+masks: one that looks like a pair of cheek discs in image space lands on the
+face's midline once UV-mapped. For the same reason **no blusher is claimed** -
+the cheek layer is still unidentified, and four of the sixteen masks are blank
+placeholders.
+
+Colour and strength follow the creator's sliders (`name=0..1`); tint values are
+approximations for the default eyeliner/eyeshadow colours.
+
 ### Bone structure (race)
 
 The creator's eight "Bone Structure" types are the race controls 1-8. The
