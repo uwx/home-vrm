@@ -3,6 +3,7 @@
 //! Phase M0 of the avatar->VRM pipeline: prove that an `SK08` skeleton decodes
 //! and composes into a human-proportioned bind pose along the correct rig.
 
+mod game_textures;
 mod textures;
 
 use std::path::{Path, PathBuf};
@@ -348,6 +349,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
     let mut skn_path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut corpus: Option<PathBuf> = None;
+    let mut game_dir: Option<PathBuf> = None;
     let mut name: Option<String> = None;
     let mut do_tpose = true;
     let mut pivot = tpose::Pivot::UpperArm;
@@ -358,6 +360,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
         match a.as_str() {
             "--skn" => skn_path = it.next().map(PathBuf::from),
             "--corpus" => corpus = it.next().map(PathBuf::from),
+            "--game-dir" => game_dir = it.next().map(PathBuf::from),
             "--tpose-pivot" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
                 Some("shoulder") => pivot = tpose::Pivot::Shoulder,
                 Some("upperarm") | Some("arm") => pivot = tpose::Pivot::UpperArm,
@@ -456,6 +459,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
         do_tpose,
         pivot,
         look,
+        game_dir,
     )
 }
 
@@ -471,6 +475,7 @@ fn finish_export(
     do_tpose: bool,
     pivot: tpose::Pivot,
     look: textures::Look,
+    game_dir: Option<PathBuf>,
 ) -> ExitCode {
     // VRM fixes the humanoid parent-child relationships. Failing here beats
     // shipping a file Unity silently refuses to rig.
@@ -518,7 +523,10 @@ fn finish_export(
     };
     let hit = std::cell::Cell::new(0usize);
     let missing_names = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
-    let index = textures::Index::new(search.clone()).with_look(look);
+    let mut index = textures::Index::new(search.clone()).with_look(look);
+    if let Some(dir) = &game_dir {
+        index = index.with_game_dir(dir);
+    }
     let resolve = |n: &str, a: Option<&str>| -> Option<Vec<u8>> {
         // An alpha map that cannot be found leaves the hair a solid block of the
         // colour map's grey fill, so it is reported like any other missing texture.
@@ -1228,6 +1236,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     let mut base = depot::DEFAULT_BASE.to_string();
     let mut head_skn_path: Option<PathBuf> = None;
     let mut manifest_path: Option<PathBuf> = None;
+    let mut game_dir: Option<PathBuf> = None;
     let mut refresh = false;
     let mut do_tpose = true;
     let mut pivot = tpose::Pivot::UpperArm;
@@ -1239,6 +1248,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
             "--skn" => skn_path = it.next().map(PathBuf::from),
             "--head-skn" => head_skn_path = it.next().map(PathBuf::from),
             "--manifest" => manifest_path = it.next().map(PathBuf::from),
+            "--game-dir" => game_dir = it.next().map(PathBuf::from),
             "--refresh" => refresh = true,
             "--base" => {
                 if let Some(b) = it.next() {
@@ -1488,6 +1498,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         do_tpose,
         pivot,
         look,
+        game_dir,
     )
 }
 
@@ -1936,6 +1947,7 @@ fn build_manifest(args: &[String]) -> ExitCode {
 
 fn export_outfit(args: &[String]) -> ExitCode {
     let mut mdl_paths: Vec<PathBuf> = Vec::new();
+    let mut game_dir: Option<PathBuf> = None;
     let mut skn_path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut corpus: Option<PathBuf> = None;
@@ -1965,6 +1977,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
                 }
             }
             "--corpus" => corpus = it.next().map(PathBuf::from),
+            "--game-dir" => game_dir = it.next().map(PathBuf::from),
             "--name" => name = it.next().cloned(),
             "--no-tpose" => do_tpose = false,
             "-o" | "--out" => out = it.next().map(PathBuf::from),
@@ -2052,6 +2065,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
         do_tpose,
         pivot,
         look,
+        game_dir,
     )
 }
 
@@ -2070,6 +2084,7 @@ fn assemble_and_export(
     do_tpose: bool,
     pivot: tpose::Pivot,
     look: textures::Look,
+    game_dir: Option<PathBuf>,
 ) -> ExitCode {
     // Body width is baked into the bind pose, so it goes first: before the head is
     // rebaked into body space and before the T-pose rebake reads any position.
@@ -2163,7 +2178,7 @@ fn assemble_and_export(
         return ExitCode::FAILURE;
     }
 
-    finish_export(merged, sk, rig, &out, roots, corpus, name, do_tpose, pivot, look)
+    finish_export(merged, sk, rig, &out, roots, corpus, name, do_tpose, pivot, look, game_dir)
 }
 
 fn export_glb(args: &[String]) -> ExitCode {

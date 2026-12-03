@@ -1059,6 +1059,26 @@ Verified on the female head: `41=-1` moves 609 vertices in the jaw region
 (y 1.50-1.65 m, below the nose) downward by up to 35 mm and forward by up to
 31 mm, while the rest of the head is untouched.
 
+### Textures from your own install
+
+`--game-dir /path/to/USRDIR` answers textures no item archive carries. The head
+and eye maps live only inside the game's BARs, so without it a head exports
+plain white:
+
+```
+without --game-dir : textures  6 resolved, 3 missing
+with    --game-dir : textures 14 resolved, 0 missing
+```
+
+All seven head materials gain a base-colour map, and the export grows from
+359 KB to 802 KB. Verified in a viewer: skin, irises, lips and shading, against
+a flat white head.
+
+The lookup is by the exact relative path the model names, lower-cased and
+hashed - no directory walk. Walking `USRDIR` would be minutes of I/O over ~300k
+files, and the models already carry full paths. Loose files still win when
+present, so a corpus and a game install can be combined.
+
 ### Live expressions
 
 Exports also carry the head's morphs as real glTF targets, so a VRM viewer can
@@ -1083,8 +1103,8 @@ picked up each bone's translation.
 
 **What is feasible, in order of value**
 
-1. Use the existing BAR reader and `--game-dir` to load the six real irises and
-   skin feature layers for export, rather than approximations.
+1. ~~Load the real irises and skin maps from the user's install~~ - done, see
+   `--game-dir` below.
 2. Race morphs, once the target-to-race mapping is checked. The evaluator already
    produces the race blendshape weights; only their identity is unverified.
 3. Makeup, from the COREDATA layer masks (already extracted, not yet applied).

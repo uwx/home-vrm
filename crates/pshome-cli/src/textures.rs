@@ -114,11 +114,35 @@ pub struct Index {
     by_name: RefCell<Option<HashMap<String, PathBuf>>>,
     look: Look,
     warned_style: Cell<bool>,
+    /// The user's own BAR archives, used when no loose file matches.
+    game: Option<crate::game_textures::GameTextures>,
 }
 
 impl Index {
     pub fn new(roots: Vec<PathBuf>) -> Self {
-        Self { roots, by_name: RefCell::new(None), look: Look::default(), warned_style: Cell::new(false) }
+        Self {
+            roots,
+            by_name: RefCell::new(None),
+            look: Look::default(),
+            warned_style: Cell::new(false),
+            game: None,
+        }
+    }
+
+    /// Answer missing textures from the user's own `USRDIR` archives.
+    pub fn with_game_dir(mut self, dir: &Path) -> Self {
+        self.game = crate::game_textures::GameTextures::open(dir);
+        self
+    }
+
+    /// How many names the archives answered, and the ones they could not.
+    pub fn game_report(&self) -> Option<(usize, Vec<String>)> {
+        self.game.as_ref().map(|g| (g.resolved(), g.missing()))
+    }
+
+    /// Decoded bytes for `name` from the user's archives, when installed.
+    fn game_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        self.game.as_ref().and_then(|g| g.read(name))
     }
 
     pub fn with_look(mut self, look: Look) -> Self {
@@ -151,7 +175,10 @@ impl Index {
     /// `alpha` is the material's separate alpha map (hair); its coverage becomes
     /// the PNG's alpha channel. When it is absent the colour map is returned as is.
     pub fn resolve(&self, name: &str, alpha: Option<&str>) -> Option<Vec<u8>> {
-        let bytes = std::fs::read(self.path_for(name)?).ok()?;
+        let bytes = self
+            .path_for(name)
+            .and_then(|p| std::fs::read(p).ok())
+            .or_else(|| self.game_bytes(name))?;
         let mut img = dds::parse(&bytes).ok()?;
         if let Some(male) = skin::tone_target(name) {
             skin::tint(&mut img.rgba, skin::factor(male, self.look.skin));
@@ -178,9 +205,11 @@ impl Index {
                 }
                 None => "medium",
             };
+            let style = face::style_agf(layer, part);
             let mask = self
-                .path_for(&face::style_agf(layer, part))
+                .path_for(&style)
                 .and_then(|p| std::fs::read(p).ok())
+                .or_else(|| self.game_bytes(&style))
                 .and_then(|b| agf::parse(&b).ok());
             if let Some(mask) = mask {
                 let colour = self.look.brow.unwrap_or(layer.colour);
@@ -188,8 +217,11 @@ impl Index {
             }
         }
         if let Some(map) = alpha
-            .and_then(|a| self.path_for(a))
-            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|a| {
+                self.path_for(a)
+                    .and_then(|p| std::fs::read(p).ok())
+                    .or_else(|| self.game_bytes(a))
+            })
             .and_then(|b| dds::parse(&b).ok())
         {
             alpha::apply_map(
