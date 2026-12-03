@@ -15,6 +15,8 @@ pub mod dds;
 pub mod depot;
 pub mod eyes;
 pub mod face;
+pub mod face_eval;
+pub mod face_eval_data;
 pub mod gltf;
 pub mod material;
 pub mod mdl;

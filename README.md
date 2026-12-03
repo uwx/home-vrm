@@ -1025,7 +1025,30 @@ makeup and the face-shape knobs cannot be reproduced without running the
 formulas. Every one of the head's morph targets is a type-3 output hash, so the
 hash table is also the whole control-to-morph mapping.
 
-The formulas are not yet executed by the exporter.
+The formulas are now executed by the exporter. `face_eval` interprets the
+extracted PowerPC subset, and `pshome-cli face <male|female> [CONTROL=VALUE ...]`
+prints the morph weights a set of control values produces:
+
+```sh
+pshome-cli face female 41=-0.5
+# {"active":[{"hash":"403B8FB2","weight":0.5}, ...],"arguments":366,"sex":"female"}
+```
+
+`0x403B8FB2` is `jawopen`. The expression is **two-sided**: negative input opens
+the jaw, so `-1` gives weight 1 and `+1` gives 0. Zero input leaves every output
+at zero. That sign convention is the game's, verified from its own code rather
+than guessed.
+
+Getting the interpreter faithful took three real bugs, each found by comparing
+against the Python harness: `fsel`/`fmr`/`fneg`/`fabs` share their low XO bits
+and need the full 10-bit XO; the formulas load float constants from `.rodata`
+(emitted as `CONST_WORDS`) that a code-only reader returned as zero; and a
+branch or call leaving the extracted region is the shared epilogue, not an
+error.
+
+Not yet done: applying these weights to the head mesh on export. The weights are
+available per morph hash, and the head's blend targets use the same hashes, so
+the remaining work is glTF morph targets plus VRM expressions.
 
 **What is feasible, in order of value**
 

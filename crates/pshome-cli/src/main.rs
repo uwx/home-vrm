@@ -21,6 +21,7 @@ USAGE:
     pshome-cli skn <file.skn> [--rig female|male] [--force] [--all]
     pshome-cli mdl <file.mdl> [--streams]
     pshome-cli preset <COREDATA.BAR> <number>
+    pshome-cli face <male|female> [CONTROL=VALUE ...]
     pshome-cli dds <file.dds> [-o out.png]
     pshome-cli glb <file.mdl> [--skn <file.skn>] -o <out.glb> [--corpus DIR]
     pshome-cli vrm <file.mdl> --skn <file.skn> -o <out.vrm> [options]
@@ -98,6 +99,61 @@ fn inspect_preset(args: &[String]) -> ExitCode {
         "raw_controls": preset.raw_controls,
     });
     println!("{output}");
+    ExitCode::SUCCESS
+}
+
+/// Evaluate the character creator's facial expressions and print the morph
+/// weights they produce, keyed by the head model's blend-target hashes.
+///
+/// `pshome-cli face <male|female> [CONTROL=VALUE ...]` - each assignment drives
+/// one argument of the expression set in the game's own -1..1 units.
+fn inspect_face(args: &[String]) -> ExitCode {
+    use pshome_format::face_eval::{FaceEval, Sex};
+    let mut sex = Sex::Female;
+    let mut inputs: Vec<(usize, f32)> = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        match a.as_str() {
+            "male" => sex = Sex::Male,
+            "female" => sex = Sex::Female,
+            s if s.contains('=') => {
+                let (k, v) = s.split_once('=').unwrap();
+                match (k.parse::<usize>(), v.parse::<f32>()) {
+                    (Ok(k), Ok(v)) => inputs.push((k, v)),
+                    _ => {
+                        eprintln!("error: expected CONTROL=VALUE, got {s:?}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            s if s.starts_with('-') => {
+                eprintln!("hint: negative values are written CONTROL=-0.5");
+                eprintln!("error: unexpected argument {s:?} (argument {i})");
+                return ExitCode::from(2);
+            }
+            s => {
+                eprintln!("error: unknown argument {s:?}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let mut eval = FaceEval::new(sex);
+    for (k, v) in inputs {
+        eval.set_scalar(k, v);
+    }
+    eval.evaluate(sex);
+    let outputs: Vec<_> = eval
+        .outputs()
+        .filter(|(_, w)| *w != 0.0)
+        .map(|(h, w)| serde_json::json!({ "hash": format!("{h:08X}"), "weight": w }))
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({
+            "sex": match sex { Sex::Male => "male", Sex::Female => "female" },
+            "arguments": eval.args().len(),
+            "active": outputs,
+        })
+    );
     ExitCode::SUCCESS
 }
 
@@ -2206,6 +2262,9 @@ fn main() -> ExitCode {
         }
         if args[0] == "preset" {
             return inspect_preset(&args[1..]);
+        }
+        if args[0] == "face" {
+            return inspect_face(&args[1..]);
         }
         if args[0] == "glb" {
             return export_glb(&args[1..]);
