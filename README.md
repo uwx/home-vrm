@@ -889,8 +889,8 @@ negative target).
 `USRDIR` is a developer install (`HomeDeveloper.self`, 01.86.09), and its BAR
 archives are **not encrypted**. An earlier version of this section said they were,
 and was wrong: the "noise" came from reading entries at absolute file offsets. The
-layout, from `Home.BAR.dll` and verified against every entry (all 3,000+ decode
-to exactly the size the table gives):
+layout, from `Home.BAR.dll`; the eight examined top-level archives contain 2,887
+entries, none using method 3:
 
 ```
 header   u32 0xADEF17E1, u32 (version << 16 | flags), i32 priority, i32 id, u32 files
@@ -917,7 +917,7 @@ No entry used method 3.) What this opened up, none of it in the depot:
   `COREDATA.BAR`: the freckles (green channel is the broad density across the nose
   and cheeks, blue the individual dots), two eyeliner/eyelid shapes, a large
   eye-area shadow mask, face and body wrinkle intensity, and mid-grey relief maps
-  that look like wrinkle normal deltas. Four are blank placeholders (alpha 0).
+  that look like wrinkle normal deltas. Three are blank placeholders (alpha 0).
   Their names are not recovered, so which is which is read from their shape.
   Some use the green or blue palette channel, not red.
 - **`preset1`-`preset42`** thumbnails (`avatars/preset%d.dds`, 128x128 DXT1 with a
@@ -939,33 +939,76 @@ No entry used method 3.) What this opened up, none of it in the depot:
   `RigSettings` = the CharacterCustomisation XML, `control_rig`, `emotes`, the
   eyebrow `.agf` files).
 
-**What is still not there, and how I know**
+**Preset settings recovered**
 
-- **The presets' settings.** `avatars/startupmenus/startup_presets.xml` is a
-  201-byte menu stub (type `NonOSDColourIcons`) and the executable loads
-  `Presets\Preset%d` from a directory; `USRDIR\AVATARS` is empty here (as are a
-  dozen other runtime directories). Searched: every entry of every BAR including
-  nested ones for avatar-setup vocabulary (preset, freckle, bonestructure,
-  lipstick, ...), which only hits the menu XMLs, the localisation and the tutorial
-  script; every non-media file in `USRDIR` for the same; the preset PNG chunks and
-  DDS headers and trailing bytes (none); and the path hashes of
-  `{avatars/,avatars/presets/,presets/,defaults/,...}preset<N>.<ext>` for **every**
-  extension of up to 3 characters against all 2,368 unnamed entries. Only the six
-  JPEG headshots turned up. A 32-bit hash cannot rule out a name I did not guess,
-  so this is "not found where the code says it should be", not a proof.
-- **The control rig's mapping** from a control to its morph targets and bones.
-  `male_head.rig` (`FD05`, 1,376 bytes) is only a table of 59 sorted name hashes (all
-  40 `atg_fa_ctrl_*` control names plus 19 I cannot name) and a few stray floats;
-  its hashes and the model's 91 morph-target hashes are **disjoint sets**. The
-  mapping is in neither the head `.mdl` (the unparsed element fields are bounds
-  and null offsets) nor the `.rig`, and the 6,587 `.ani` files reference neither set
-  (two files have one stray word matching a target hash, which is chance at 32
-  bits). The executable's `GpFaceExprSet` (mesh index, blend target index,
-  joint angle/translate/scale args) is where it is applied, so the data is a
-  resource I have not located. Control names combined with ~80 suffixes match no
-  target hash apart from `blink_l/r`.
-- **The race morphs' identities** and 46 of the head's 55 target names, for the
-  same reason.
+All 42 `avatars/preset1.avtr` through `avatars/preset42.avtr`, and the six
+`avatars/default{m,f}-0{1,2,3}.avtr` files, are in `COREDATA.BAR`. Their
+`clot` block contains clothing UUIDs; `cust` contains customisation data.
+In all 48 records, a big-endian clothing count at offset 24 is followed at
+offset 28 by that many 16-byte UUIDs, immediately followed by `cust`.
+All 48 extracted records start with `clot`, contain `cust`, and end with
+`endb`. Their complete customisation schema is not yet decoded. Earlier
+versions of this document incorrectly described these records as cloth
+simulation data and said the preset settings could not be found.
+
+Inspect a preset from your own install:
+
+```sh
+pshome-cli preset /path/to/USRDIR/COREDATA.BAR 1
+```
+
+The JSON contains the rig, clothing, collections, original control words and
+decoded modern control indices, including legacy palette colours. Values are
+signed game bytes (RGB channels above 127 wrap negative); `null` means a control
+is unavailable, including the missing word in presets 27–40. The executable's
+optional runtime hair-colour override is not represented. This command inspects
+settings only.
+
+To select a preset in the picker, start the server with
+`--game-dir /path/to/USRDIR`. The dropdown includes presets for the selected
+body; it reports missing clothing instead of silently omitting items.
+
+What a preset selection applies **today** is its clothing and its body width.
+Control 9 is `BodyFatness` (`0x13cdfc` assigns ID 9 immediately after the name
+comparison), which is the same quantity as `--body-width`, so it drives the
+verified `fatshape`/`thinshape` morphs. Preset 8, for example, is +90%.
+
+Everything else needs the compiled face evaluator and is **not** applied: face
+shape, race/ethnicity weights, skin tone, eyebrows, makeup, wrinkles, freckles
+and body height. The reader exposes those values faithfully, but the exporter
+does not consume them, so the picker does not pretend to reproduce them.
+
+The debug executable loads the names from `Avatars/Presets/<locale>.txt`,
+falling back to `en-GB`; the default-avatar lists use
+`Avatars/Defaults/{Male,Female}/<locale>.txt`. It loads each selected record
+from `Avatars/<name>.avtr` (`0x950cc`), rather than from the presets-list
+directory. These files are inside the archive even though the loose
+`USRDIR/AVATARS` directory is empty.
+
+The loader at `0x950cc` reads each block as a four-byte tag and big-endian
+version, then uses the block-specific parser's returned end pointer. `cust`
+version 140 reads 107 big-endian words; the legacy parser reads 89 and maps
+their indices to modern controls. The game uses each word's signed low byte.
+Presets 27–40 declare version 140 but have only 106 words before `cltn`;
+presets 41–42 have 107. In this debug executable the former therefore consume
+the `cltn` tag as a control and do not continue parsing that block normally.
+Treat this as a version mismatch, not a fully understood alternative layout.
+
+**Control rig mapping**
+
+The debug executable contains the facial expressions, not just the `FD05` rig
+data. `ControlRig.cpp` at `0x540880` selects one of two compiled expression
+sets, with 364 arguments and 46 evaluator functions, or 366 arguments and 48
+functions. At `0x53ff30` it resolves expression arguments to mesh and blend-target
+indices; the rig also binds arguments to skeleton joints. The embedded male
+`FD05` definition is byte-identical to the mapped C160 `male_head.rig`.
+
+The control-record initializer at `0x135308` provides rig-handle hashes and
+axes, while `0x1343fc` binds ordinary controls to those handles. Control bytes
+are normalized by `0.01`. Several controls use special paths for body, skin,
+and colors rather than direct rig inputs. The executable's formulas are not
+yet translated into the exporter; initialized argument tables, evaluation order
+and output application still need to be verified.
 
 **What is feasible, in order of value**
 
@@ -973,9 +1016,8 @@ No entry used method 3.) What this opened up, none of it in the depot:
    expressions: `blink` / `blinkLeft` / `blinkRight` from `blink_l/r`, `aa` from
    `jawopen`. These are already named. This is what a VTuber model needs and what a
    baked backend export does not give.
-2. Read the game's BARs, so the six real irises and the skin feature layers can
-   be used instead of approximations (needs a BAR reader in the tool and a
-   `--game-dir`; the data is the user's own install, not redistributed).
+2. Use the existing BAR reader and `--game-dir` to load the six real irises and
+   skin feature layers for export, rather than approximations.
 3. Face knobs, by baking: label each target from its region and direction, verify
    each one visually, and apply `weight x delta` at export as `body.rs` does.
 4. Race morphs, once the target-to-race mapping is checked.

@@ -6,6 +6,8 @@
 
 pub mod alpha;
 pub mod agf;
+pub mod avatar;
+pub mod bar;
 pub mod builtin;
 pub mod body;
 pub mod catalogue;

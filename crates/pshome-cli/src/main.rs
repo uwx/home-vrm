@@ -20,6 +20,7 @@ fn usage() -> ! {
 USAGE:
     pshome-cli skn <file.skn> [--rig female|male] [--force] [--all]
     pshome-cli mdl <file.mdl> [--streams]
+    pshome-cli preset <COREDATA.BAR> <number>
     pshome-cli dds <file.dds> [-o out.png]
     pshome-cli glb <file.mdl> [--skn <file.skn>] -o <out.glb> [--corpus DIR]
     pshome-cli vrm <file.mdl> --skn <file.skn> -o <out.vrm> [options]
@@ -54,6 +55,50 @@ EXIT:
     2  usage error"
     );
     std::process::exit(2)
+}
+
+/// Inspect the original preset without claiming that the exporter applies it.
+fn inspect_preset(args: &[String]) -> ExitCode {
+    let [path, number] = args else {
+        eprintln!("usage: pshome-cli preset <COREDATA.BAR> <number 1..42>");
+        return ExitCode::from(2);
+    };
+    let number: u8 = match number.parse::<u8>() {
+        Ok(n @ 1..=42) => n,
+        _ => {
+            eprintln!("error: preset number must be 1..42");
+            return ExitCode::from(2);
+        }
+    };
+    let archive = match pshome_format::bar::Bar::open(Path::new(path)) {
+        Ok(archive) => archive,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let preset = match pshome_format::avatar::load_preset(&archive, number) {
+        Ok(preset) => preset,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let output = serde_json::json!({
+        "preset": number,
+        "version": preset.version,
+        "gender": preset.gender.map(|gender| match gender {
+            Gender::Male => "male",
+            Gender::Female => "female",
+        }),
+        "rig": preset.rig,
+        "clothing": preset.clothing,
+        "collections": preset.collections,
+        "controls": preset.controls.as_slice(),
+        "raw_controls": preset.raw_controls,
+    });
+    println!("{output}");
+    ExitCode::SUCCESS
 }
 
 fn inspect_mdl(args: &[String]) -> ExitCode {
@@ -659,6 +704,7 @@ fn serve(args: &[String]) -> ExitCode {
 
     let mut manifest: Option<PathBuf> = None;
     let mut skn: Option<PathBuf> = None;
+    let mut game_dir: Option<PathBuf> = None;
     let mut head_skn: Option<PathBuf> = None;
     let mut gender = Gender::Female;
     let mut gender_set = false;
@@ -668,6 +714,13 @@ fn serve(args: &[String]) -> ExitCode {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--manifest" => manifest = it.next().map(PathBuf::from),
+            "--game-dir" => match it.next() {
+                Some(path) => game_dir = Some(PathBuf::from(path)),
+                None => {
+                    eprintln!("--game-dir expects the USRDIR path");
+                    return ExitCode::from(2);
+                }
+            },
             "--skn" => skn = it.next().map(PathBuf::from),
             "--head-skn" => head_skn = it.next().map(PathBuf::from),
             "--gender" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
@@ -703,7 +756,7 @@ fn serve(args: &[String]) -> ExitCode {
     let Some(manifest) = manifest else {
         eprintln!(
             "usage: pshome-cli serve --manifest manifest.json [--gender male|female] \
-             [--skn body.skn] [--port 8080]"
+             [--skn body.skn] [--port 8080] [--game-dir USRDIR]"
         );
         return ExitCode::from(2);
     };
@@ -737,6 +790,38 @@ fn serve(args: &[String]) -> ExitCode {
         }
         .to_string(),
     );
+    let presets = if let Some(dir) = &game_dir {
+        let archive = match pshome_format::bar::Bar::open(dir.join("COREDATA.BAR")) {
+            Ok(archive) => archive,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut presets = Vec::new();
+        for number in 1..=42 {
+            let preset = match pshome_format::avatar::load_preset(&archive, number) {
+                Ok(preset) => preset,
+                Err(e) => {
+                    eprintln!("error: preset {number}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if preset.gender == Some(gender) {
+                // Control 9 is BodyFatness: the same quantity as --body-width, so
+                // the picker can drive the verified morph path from a preset.
+                let body_width = preset.controls[9].map(|v| (v / 100.0).clamp(-1.0, 1.0));
+                presets.push(serde_json::json!({
+                    "number": number,
+                    "clothing": preset.clothing,
+                    "body_width": body_width,
+                }));
+            }
+        }
+        presets
+    } else {
+        Vec::new()
+    };
     let config_json = serde_json::json!({
         "rig": gender_rig,
         "gender": match gender_rig.as_deref() {
@@ -747,6 +832,7 @@ fn serve(args: &[String]) -> ExitCode {
         // The head, bare hands/feet and starting clothes, in slot order, so the
         // picker opens on a complete avatar instead of an empty stage.
         "defaults": catalogue::defaults_for(gender).all(),
+        "preset_clothing": presets,
         // Skin tone swatches for this body, as sRGB. Index 0 is the original maps;
         // `skin_anchors` are the tones that are Home's own baked ones.
         "skin_tones": (0..pshome_format::skin::TONES)
@@ -2117,6 +2203,9 @@ fn main() -> ExitCode {
     if args[0] != "skn" {
         if args[0] == "mdl" {
             return inspect_mdl(&args[1..]);
+        }
+        if args[0] == "preset" {
+            return inspect_preset(&args[1..]);
         }
         if args[0] == "glb" {
             return export_glb(&args[1..]);
