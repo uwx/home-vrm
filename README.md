@@ -920,22 +920,52 @@ No entry used method 3.) What this opened up, none of it in the depot:
   that look like wrinkle normal deltas. Four are blank placeholders (alpha 0).
   Their names are not recovered, so which is which is read from their shape.
   Some use the green or blue palette channel, not red.
-- **`preset1`-`preset42`** icons (`avatars/preset%d.dds`, 64x64) and portraits
-  (`.png`) for the character preset menu, plus text lists of which presets are
-  offered and one-line files naming a default.
+- **`preset1`-`preset42`** thumbnails (`avatars/preset%d.dds`, 128x128 DXT1 with a
+  mip chain, 42 distinct images) and portraits (`.png`) for the character preset
+  menu, text lists of which presets each region offers (`Preset41, Preset42,
+  Preset21..26, Preset2, Preset1, ...`, 18-20 names each, with several one-line
+  "default preset" files), and the six default-avatar headshots
+  (`avatars/defaultm-01..03.jpg`, `defaultf-01..03.jpg`, 128x128 JPEGs).
+- **The skin swatches** (`SW_skin_1..12.dds`, 128x128), the UI palette icons. Their
+  colours run from (225,184,162) to (65,36,21), much wider than the ramp in
+  `skin.rs`, which was fitted to the baked ethnic head textures. They are what the
+  menu *drew*, not what the engine *lit*, so I have not changed the ramp.
 - The character viewer's data (`CVDATA.BAR`): the head models, both head rigs
   (`.rig`), both control-rig XMLs and the viewer's asset manifest.
+- **Nested BARs.** `LOCAL_CORE_OBJECTS.BAR` holds 131 BARs (one per core object:
+  object definition, resources, localisation, scripts, repertoires; 2,147 entries,
+  all decodable) and the two avatar objects' definitions, which list the files an
+  avatar is made of (`FaceDefinition` = `male_head.rig`, `FaceCustomisation` and
+  `RigSettings` = the CharacterCustomisation XML, `control_rig`, `emotes`, the
+  eyebrow `.agf` files).
 
-**What is still not there:**
+**What is still not there, and how I know**
 
 - **The presets' settings.** `avatars/startupmenus/startup_presets.xml` is a
-  201-byte menu stub (type `NonOSDColourIcons`); the executable loads
-  `Presets\Preset%d` from a directory, and `USRDIR\AVATARS` is empty here. The
-  settings are not in any archive in this install, in the depot, or inside the
-  preset PNGs (plain images, no extra chunks). The icons exist; the data they
-  stood for does not.
+  201-byte menu stub (type `NonOSDColourIcons`) and the executable loads
+  `Presets\Preset%d` from a directory; `USRDIR\AVATARS` is empty here (as are a
+  dozen other runtime directories). Searched: every entry of every BAR including
+  nested ones for avatar-setup vocabulary (preset, freckle, bonestructure,
+  lipstick, ...), which only hits the menu XMLs, the localisation and the tutorial
+  script; every non-media file in `USRDIR` for the same; the preset PNG chunks and
+  DDS headers and trailing bytes (none); and the path hashes of
+  `{avatars/,avatars/presets/,presets/,defaults/,...}preset<N>.<ext>` for **every**
+  extension of up to 3 characters against all 2,368 unnamed entries. Only the six
+  JPEG headshots turned up. A 32-bit hash cannot rule out a name I did not guess,
+  so this is "not found where the code says it should be", not a proof.
 - **The control rig's mapping** from a control to its morph targets and bones.
-- **The race morphs' identities** and 46 of the head's 55 target names.
+  `male_head.rig` (`FD05`, 1,376 bytes) is only a table of 59 sorted name hashes (all
+  40 `atg_fa_ctrl_*` control names plus 19 I cannot name) and a few stray floats;
+  its hashes and the model's 91 morph-target hashes are **disjoint sets**. The
+  mapping is in neither the head `.mdl` (the unparsed element fields are bounds
+  and null offsets) nor the `.rig`, and the 6,587 `.ani` files reference neither set
+  (two files have one stray word matching a target hash, which is chance at 32
+  bits). The executable's `GpFaceExprSet` (mesh index, blend target index,
+  joint angle/translate/scale args) is where it is applied, so the data is a
+  resource I have not located. Control names combined with ~80 suffixes match no
+  target hash apart from `blink_l/r`.
+- **The race morphs' identities** and 46 of the head's 55 target names, for the
+  same reason.
 
 **What is feasible, in order of value**
 
