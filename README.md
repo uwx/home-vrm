@@ -784,15 +784,49 @@ chunks   each = 4 rows × width palette indices, PackBits-style:
 
 `LOD1` is 512×512, the same size as the head colour map, so the mask lands pixel
 for pixel (a smaller LOD is stretched). `face.rs` blends a tint over the skin
-map wherever the mask has coverage, and `build` does so when it resolves the male
-skin texture, fetching the rig archive (`…_T034`, about 2.4 MB, cached) for the
-masks. The female skin has no layer, so her baked brows are not doubled.
+map wherever the mask has coverage, and `build` does so when it resolves a
+default skin map, fetching the gender's rig archive (`…_T034`, about 2.4 MB,
+cached) for the masks.
 
-What was recovered and what was chosen: the format, the mask, the four style
-names and the colour palette (each swatch is a dark and a light tone) are read
-from the data. The menus name no *default*, so the style ("Normal") and colour
-(the midpoint of the `browndark` swatch) are picked, in `face::LAYERS`. The
-game's exact blend of the two tones is not known.
+**Correction.** Both genders get a brow layer. An earlier version gave the
+female none, on the belief that her map has brows painted in. That is true of the
+*black, asian and latina* head maps (which are other people's paintings), but her
+default white map has only faint eyelid shading, so she had no brows at all until
+this fix. Her masks are `Female01_Eyebrows_{Thin,Medium,Thick,Drawn}`.
+
+What was recovered and what was chosen: the format, the mask, the style names and
+the colour palette (each swatch is a dark and a light tone) are read from the
+data. The menus name no *default*, so the style ("Normal") and colour (the
+midpoint of the `browndark` swatch) are picked, in `face::LAYERS`. How the game
+combined the swatch's two tones is not known: the baked asian/latina/black brows
+are hand paintings (they do not follow any mask), so they cannot test it.
+
+### Eyebrow and eye colour
+
+`--brow <swatch|#rrggbb>` and `--eyes <name|#rrggbb>` on `build`, `vrm` and
+`outfit`, and `brow` / `eyes` fields in the `/build` request. The picker has a
+swatch row and a custom colour picker for each. Unset, both are byte-identical
+to the default.
+
+**Eyebrows** are recolourable exactly as the game did it, because they were never
+baked: a mask tinted at runtime. The 15 swatches are the character creator's own
+(`EyebrowsColour`, identical for both genders, `face::BROW_PALETTE`); any other
+colour is a custom tint.
+
+**Irises are different.** In the game each eye colour was its own hand-painted
+64×64 texture (`Generic01_eye_{bluedark,bluelight,browndark,brownlight,brownmid,
+greenmid}_C.dds`) and **only `browndark` survives in the depot**. The other eye
+textures in the corpus are different artwork, not recolours (the brown and blue
+suit eyes differ in shading, the green one in iris and pupil size), so unlike the
+skin tones there is no ground truth to fit against. `eyes.rs` therefore recolours
+the one texture we have: inside the measured iris disc (centre of the map, radius
+13.1 px) it keeps the texture's own fibre and shading and replaces its mean
+colour, leaving the sclera, veins and pupil alone. Pixels at the edge that are
+mostly sclera keep their value, which avoids a bright halo. Colours are the
+*apparent* iris colour: the texture's iris is dark and the engine lights it, so
+the texture mean is the colour times a fixed gain. `browndark` is the identity.
+The five other names are my approximations of their names, not the game's
+values (which are not recoverable).
 
 ### Skin tones
 

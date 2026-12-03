@@ -220,14 +220,6 @@ fn detect_corpus_root(start: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
-/// Parse the value of `--skin`: a tone index, 0 being the original white maps.
-fn parse_skin(v: Option<&String>) -> Result<usize, String> {
-    let max = pshome_format::skin::TONES - 1;
-    v.and_then(|s| s.parse::<usize>().ok())
-        .filter(|n| *n <= max)
-        .ok_or_else(|| format!("--skin expects a tone 0..{max}"))
-}
-
 fn export_vrm(args: &[String]) -> ExitCode {
     let mut mdl_path: Option<PathBuf> = None;
     let mut skn_path: Option<PathBuf> = None;
@@ -236,7 +228,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
     let mut name: Option<String> = None;
     let mut do_tpose = true;
     let mut pivot = tpose::Pivot::UpperArm;
-    let mut skin_tone = 0usize;
+    let mut look = textures::Look::default();
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -251,13 +243,12 @@ fn export_vrm(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" => match parse_skin(it.next()) {
-                Ok(n) => skin_tone = n,
-                Err(e) => {
+            "--skin" | "--brow" | "--eyes" => {
+                if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
                 }
-            },
+            }
             "--name" => name = it.next().cloned(),
             "--no-tpose" => do_tpose = false,
             "-o" | "--out" => out = it.next().map(PathBuf::from),
@@ -341,7 +332,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
         name,
         do_tpose,
         pivot,
-        skin_tone,
+        look,
     )
 }
 
@@ -356,7 +347,7 @@ fn finish_export(
     name: Option<String>,
     do_tpose: bool,
     pivot: tpose::Pivot,
-    skin_tone: usize,
+    look: textures::Look,
 ) -> ExitCode {
     // VRM fixes the humanoid parent-child relationships. Failing here beats
     // shipping a file Unity silently refuses to rig.
@@ -404,7 +395,7 @@ fn finish_export(
     };
     let hit = std::cell::Cell::new(0usize);
     let missing_names = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
-    let index = textures::Index::new(search.clone()).with_skin(skin_tone);
+    let index = textures::Index::new(search.clone()).with_look(look);
     let resolve = |n: &str, a: Option<&str>| -> Option<Vec<u8>> {
         // An alpha map that cannot be found leaves the hair a solid block of the
         // colour map's grey fill, so it is reported like any other missing texture.
@@ -743,6 +734,22 @@ fn serve(args: &[String]) -> ExitCode {
             .map(|i| pshome_format::skin::tone_colour(gender == Gender::Male, i).map(|c| c.round() as u8))
             .collect::<Vec<_>>(),
         "skin_anchors": pshome_format::skin::ANCHOR_INDEX,
+        // Eyebrow swatches (the character creator's own 15) and iris presets, each
+        // as the sRGB to show. `brow_default` names the swatch the avatar starts on.
+        "brow_palette": pshome_format::face::BROW_PALETTE
+            .iter()
+            .enumerate()
+            .map(|(i, p)| serde_json::json!({
+                "name": p.0,
+                "rgb": pshome_format::face::brow_swatch(i).map(|c| (c * 255.0).round() as u8),
+            }))
+            .collect::<Vec<_>>(),
+        "brow_default": "browndark",
+        "eye_presets": pshome_format::eyes::PRESETS
+            .iter()
+            .map(|p| serde_json::json!({ "name": p.0, "rgb": pshome_format::eyes::swatch(p) }))
+            .collect::<Vec<_>>(),
+        "eye_default": "browndark",
     })
     .to_string()
     .into_bytes();
@@ -957,6 +964,15 @@ fn serve_build(
         argv.push("--skin".into());
         argv.push(n.to_string());
     }
+    // Brow and eye colour: a swatch name or #rrggbb, validated by the build's own
+    // flag parser. Each goes in as one argv element, so it cannot become a flag.
+    for (key, flag) in [("brow", "--brow"), ("eyes", "--eyes")] {
+        if let Some(v) = req.get(key).filter(|v| !v.is_null()) {
+            let s = v.as_str().ok_or_else(|| format!("{key} must be a string"))?;
+            argv.push(flag.into());
+            argv.push(s.to_string());
+        }
+    }
     println!("build     {} item(s) -> {}", names.len(), dst.display());
     // Run the build as a child of this binary: it keeps the validated CLI path
     // verbatim, and lets the real error reach the browser instead of a generic
@@ -1002,7 +1018,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     let mut refresh = false;
     let mut do_tpose = true;
     let mut pivot = tpose::Pivot::UpperArm;
-    let mut skin_tone = 0usize;
+    let mut look = textures::Look::default();
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1024,13 +1040,12 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" => match parse_skin(it.next()) {
-                Ok(n) => skin_tone = n,
-                Err(e) => {
+            "--skin" | "--brow" | "--eyes" => {
+                if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
                 }
-            },
+            }
             "--corpus" => corpus = it.next().map(PathBuf::from),
             "--name" => name = it.next().cloned(),
             "--no-tpose" => do_tpose = false,
@@ -1259,7 +1274,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         name,
         do_tpose,
         pivot,
-        skin_tone,
+        look,
     )
 }
 
@@ -1715,7 +1730,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
     let mut do_tpose = true;
     let mut head_skn_path: Option<PathBuf> = None;
     let mut pivot = tpose::Pivot::UpperArm;
-    let mut skin_tone = 0usize;
+    let mut look = textures::Look::default();
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1730,13 +1745,12 @@ fn export_outfit(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" => match parse_skin(it.next()) {
-                Ok(n) => skin_tone = n,
-                Err(e) => {
+            "--skin" | "--brow" | "--eyes" => {
+                if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
                 }
-            },
+            }
             "--corpus" => corpus = it.next().map(PathBuf::from),
             "--name" => name = it.next().cloned(),
             "--no-tpose" => do_tpose = false,
@@ -1824,7 +1838,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
         name,
         do_tpose,
         pivot,
-        skin_tone,
+        look,
     )
 }
 
@@ -1842,7 +1856,7 @@ fn assemble_and_export(
     name: Option<String>,
     do_tpose: bool,
     pivot: tpose::Pivot,
-    skin_tone: usize,
+    look: textures::Look,
 ) -> ExitCode {
     // Head accessories live on the head aux rig; rebake them into body space and
     // bind them to Head before merging.
@@ -1905,7 +1919,7 @@ fn assemble_and_export(
         return ExitCode::FAILURE;
     }
 
-    finish_export(merged, sk, rig, &out, roots, corpus, name, do_tpose, pivot, skin_tone)
+    finish_export(merged, sk, rig, &out, roots, corpus, name, do_tpose, pivot, look)
 }
 
 fn export_glb(args: &[String]) -> ExitCode {

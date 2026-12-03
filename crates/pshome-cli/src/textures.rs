@@ -11,22 +11,76 @@ use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use pshome_format::{agf, alpha, dds, face, png, skin};
+use pshome_format::{agf, alpha, dds, eyes, face, png, skin};
+
+/// The options that change textures: skin tone, brow colour, iris colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    /// Skin tone, 0 = the original white maps.
+    pub skin: usize,
+    /// Brow colour, sRGB 0-1. `None` is the default brown.
+    pub brow: Option<[f32; 3]>,
+    /// Apparent iris colour, sRGB 0-255. `None` is the original iris.
+    pub eyes: Option<[f32; 3]>,
+}
+
+/// `#rrggbb` or `rrggbb`.
+pub fn parse_hex(s: &str) -> Result<[u8; 3], String> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.is_ascii() {
+        return Err(format!("expected a colour like #aabbcc, got {s:?}"));
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).map_err(|_| format!("expected a colour like #aabbcc, got {s:?}"));
+    Ok([byte(0)?, byte(2)?, byte(4)?])
+}
+
+impl Look {
+    /// Handle `--skin`, `--brow` and `--eyes`. A brow is a swatch name from the
+    /// character creator or a hex colour; an eye colour is one of its six names or
+    /// a hex colour. Any other flag is a caller bug, not a user error.
+    pub fn take(&mut self, flag: &str, value: Option<&String>) -> Result<(), String> {
+        let v = value.map(|s| s.as_str());
+        match flag {
+            "--skin" => {
+                let max = skin::TONES - 1;
+                self.skin = v
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|n| *n <= max)
+                    .ok_or_else(|| format!("--skin expects a tone 0..{max}"))?;
+            }
+            "--brow" => {
+                let s = v.ok_or("--brow expects a swatch name or #rrggbb")?;
+                self.brow = Some(match face::BROW_PALETTE.iter().position(|p| p.0.eq_ignore_ascii_case(s)) {
+                    Some(i) => face::brow_swatch(i),
+                    None => parse_hex(s)?.map(|c| c as f32 / 255.0),
+                });
+            }
+            "--eyes" => {
+                let s = v.ok_or("--eyes expects a colour name or #rrggbb")?;
+                self.eyes = match eyes::PRESETS.iter().find(|p| p.0.eq_ignore_ascii_case(s)) {
+                    Some(p) => p.1.map(|c| c.map(f32::from)),
+                    None => Some(parse_hex(s)?.map(f32::from)),
+                };
+            }
+            other => return Err(format!("not a look flag: {other}")),
+        }
+        Ok(())
+    }
+}
 
 pub struct Index {
     roots: Vec<PathBuf>,
     by_name: RefCell<Option<HashMap<String, PathBuf>>>,
-    /// Skin tone, 0 = the original white maps.
-    skin: usize,
+    look: Look,
 }
 
 impl Index {
     pub fn new(roots: Vec<PathBuf>) -> Self {
-        Self { roots, by_name: RefCell::new(None), skin: 0 }
+        Self { roots, by_name: RefCell::new(None), look: Look::default() }
     }
 
-    pub fn with_skin(mut self, tone: usize) -> Self {
-        self.skin = tone;
+    pub fn with_look(mut self, look: Look) -> Self {
+        self.look = look;
         self
     }
 
@@ -58,7 +112,10 @@ impl Index {
         let bytes = std::fs::read(self.path_for(name)?).ok()?;
         let mut img = dds::parse(&bytes).ok()?;
         if let Some(male) = skin::tone_target(name) {
-            skin::tint(&mut img.rgba, skin::factor(male, self.skin));
+            skin::tint(&mut img.rgba, skin::factor(male, self.look.skin));
+        }
+        if let (Some(colour), true) = (self.look.eyes, eyes::is_iris_map(name)) {
+            eyes::recolour(&mut img.rgba, img.width as usize, img.height as usize, colour);
         }
         if let Some(layer) = face::layer_for(name) {
             let mask = self
@@ -66,7 +123,8 @@ impl Index {
                 .and_then(|p| std::fs::read(p).ok())
                 .and_then(|b| agf::parse(&b).ok());
             if let Some(mask) = mask {
-                face::composite(&mut img.rgba, img.width as usize, img.height as usize, &mask, layer.colour, layer.opacity);
+                let colour = self.look.brow.unwrap_or(layer.colour);
+                face::composite(&mut img.rgba, img.width as usize, img.height as usize, &mask, colour, layer.opacity);
             }
         }
         if let Some(map) = alpha
@@ -170,5 +228,48 @@ mod tests {
         assert_eq!(i.path_for("somewhere/else/same.dds"), Some(a.join("same.dds")));
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    fn take(flag: &str, v: &str) -> Result<Look, String> {
+        let mut l = Look::default();
+        l.take(flag, Some(&v.to_string())).map(|_| l)
+    }
+
+    #[test]
+    fn a_look_defaults_to_the_untouched_avatar() {
+        let l = Look::default();
+        assert_eq!((l.skin, l.brow, l.eyes), (0, None, None));
+    }
+
+    #[test]
+    fn colours_accept_names_and_hex() {
+        // A brow swatch name is the same colour the picker would send.
+        assert_eq!(take("--brow", "Auburn").unwrap().brow, Some(face::brow_swatch(7)));
+        let red = take("--brow", "#ff0000").unwrap().brow.unwrap();
+        assert_eq!(red, [1.0, 0.0, 0.0]);
+        assert_eq!(take("--eyes", "00ff80").unwrap().eyes, Some([0.0, 255.0, 128.0]));
+        // The original iris is a name for "do nothing", not a colour.
+        assert_eq!(take("--eyes", "browndark").unwrap().eyes, None);
+        assert_eq!(take("--eyes", "bluelight").unwrap().eyes, Some([110.0, 160.0, 210.0]));
+        assert_eq!(take("--skin", "11").unwrap().skin, 11);
+    }
+
+    #[test]
+    fn bad_values_are_errors_not_colours() {
+        for (flag, v) in [
+            ("--brow", "#12345"),
+            ("--brow", "#gggggg"),
+            ("--brow", "nosuchswatch"),
+            ("--eyes", ""),
+            ("--eyes", "#12345678"),
+            ("--eyes", "#ééé"),
+            ("--skin", "12"),
+            ("--skin", "-1"),
+        ] {
+            assert!(take(flag, v).is_err(), "{flag} {v:?} should be rejected");
+        }
+        let mut l = Look::default();
+        assert!(l.take("--brow", None).is_err(), "a missing value is an error");
+        assert!(l.take("--whatever", Some(&"1".to_string())).is_err());
     }
 }

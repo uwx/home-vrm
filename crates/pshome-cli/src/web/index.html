@@ -33,6 +33,7 @@
   .swatches{display:flex;flex-wrap:wrap;gap:5px}
   .swatch{width:18px;height:18px;padding:0;border-radius:50%;border:2px solid var(--line);cursor:pointer}
   .swatch[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 2px #1e2a3d}
+  .colour{width:22px;height:22px;padding:0;border:1px solid var(--line);border-radius:4px;background:none;cursor:pointer}
   select{background:#101216;border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:4px 6px;font:inherit;font-size:12px}
   #list{overflow:auto;flex:1;min-height:0;padding:10px}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
@@ -81,6 +82,8 @@
         </label>
       </div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Skin tone</span><div class="swatches" id="skin"></div></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyebrows</span><div class="swatches" id="brow"></div><input type="color" class="colour" id="browc" value="#403020" title="Custom eyebrow colour"></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyes</span><div class="swatches" id="eyes"></div><input type="color" class="colour" id="eyesc" value="#5a231b" title="Custom eye colour"></div>
       <div class="chips" id="slotchips"></div>
     </div>
     <div id="list"></div>
@@ -109,7 +112,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0 };
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, eyes: null };
 
 // --- viewer ---------------------------------------------------------------
 const view = $('#view');
@@ -175,6 +178,8 @@ async function load() {
       $('#count').dataset.gender = cfg.gender;
     }
     renderSkin(cfg.skin_tones || [], cfg.skin_anchors || []);
+    renderColours('#brow', '#browc', cfg.brow_palette || [], 'brow', cfg.brow_default);
+    renderColours('#eyes', '#eyesc', cfg.eye_presets || [], 'eyes', cfg.eye_default);
   }
   state.items = m.items.filter(i => i.category === 'clothing' && i.zips && i.zips.length);
   for (const i of state.items) state.byUuid.set(i.uuid, i);
@@ -217,6 +222,37 @@ function renderSkin(colours, anchors) {
     });
     box.appendChild(b);
   });
+}
+
+/**
+ * A row of colour swatches plus a custom colour picker, for `state[key]`.
+ * Choosing the default swatch stores null (the build then uses its own default);
+ * any other swatch stores its name, and a custom colour stores `#rrggbb`.
+ */
+function renderColours(boxSel, inputSel, items, key, deflt) {
+  const box = $(boxSel), input = $(inputSel);
+  box.textContent = '';
+  const hex = (rgb) => '#' + rgb.map(c => c.toString(16).padStart(2, '0')).join('');
+  const press = (name) => { for (const s of box.children) s.setAttribute('aria-pressed', String(s.dataset.name === name)); };
+  for (const it of items) {
+    const b = document.createElement('button');
+    b.className = 'swatch';
+    b.dataset.name = it.name;
+    b.style.background = `rgb(${it.rgb[0]},${it.rgb[1]},${it.rgb[2]})`;
+    b.title = it.name;
+    b.setAttribute('aria-pressed', String(it.name === deflt));
+    b.addEventListener('click', () => {
+      const v = it.name === deflt ? null : it.name;
+      if (state[key] === v) return;
+      state[key] = v;
+      press(it.name);
+      input.value = hex(it.rgb);
+      scheduleBuild(0);
+    });
+    box.appendChild(b);
+  }
+  // `change` fires when the picker closes, not on every drag step.
+  input.addEventListener('change', () => { state[key] = input.value; press(null); scheduleBuild(0); });
 }
 
 /** Slot chips, counted over the items the current body can actually wear. */
@@ -411,7 +447,9 @@ async function runBuild() {
         items: state.selected.map(i => i.uuid),
         name: 'PS Home Avatar',
         pivot: state.pivot,
-        skin: state.skin
+        skin: state.skin,
+        brow: state.brow,
+        eyes: state.eyes
       })
     });
     const body = await res.json();

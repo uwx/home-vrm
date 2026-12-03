@@ -10,6 +10,7 @@ pub mod builtin;
 pub mod catalogue;
 pub mod dds;
 pub mod depot;
+pub mod eyes;
 pub mod face;
 pub mod gltf;
 pub mod material;

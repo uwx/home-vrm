@@ -5,8 +5,9 @@
 //! runtime from an [`Agf`](crate::agf::Agf) mask tinted by the player's brow
 //! colour. [`LAYERS`] names, per skin texture, the mask to add and how to tint it.
 //!
-//! The female map already has brows painted in, so it has no layer here; adding
-//! one would double them.
+//! Both genders' default skin maps lack eyebrows (the black, asian and latina maps
+//! have them painted in, but those are other tones with other makeup), so each
+//! gets a layer.
 
 use crate::agf::Agf;
 
@@ -24,18 +25,56 @@ pub struct FaceLayer {
     pub opacity: f32,
 }
 
-/// The menus list four male styles (Thin, Monobrow, Normal, Thick) and a palette
-/// of colours, but name no default, so "Normal" in dark brown is a choice. The
-/// colour is the midpoint of the `browndark` swatch's two tones
-/// (`0.041,0.016,0.011` and `0.460,0.185,0.075`).
-pub const LAYERS: &[FaceLayer] = &[FaceLayer {
-    skin: "male01_skin_head_white_c.dds",
-    // The smallest depot object of the male rig that bundles the TEXGEN masks.
-    archive: "00000000-00000000-00000010-00000000_T034",
-    agf: "male01_eyebrows_medium_lod1.agf",
-    colour: [0.2505, 0.1005, 0.043],
-    opacity: 1.0,
-}];
+/// The menus list the styles (Thin, Monobrow, Normal, Thick; the female has Drawn
+/// instead of Monobrow) and a palette, but name no default, so "Normal" in dark
+/// brown is a choice. The colour is the midpoint of the `browndark` swatch's two
+/// tones (`0.041,0.016,0.011` and `0.460,0.185,0.075`); how the game combined the
+/// two tones is not known.
+pub const LAYERS: &[FaceLayer] = &[
+    FaceLayer {
+        skin: "male01_skin_head_white_c.dds",
+        // The smallest depot object of the male rig that bundles the TEXGEN masks.
+        archive: "00000000-00000000-00000010-00000000_T034",
+        agf: "male01_eyebrows_medium_lod1.agf",
+        colour: [0.2505, 0.1005, 0.043],
+        opacity: 1.0,
+    },
+    FaceLayer {
+        skin: "female01_skin_head_white_c.dds",
+        archive: "00000000-00000000-00000010-00000001_T034",
+        agf: "female01_eyebrows_medium_lod1.agf",
+        colour: [0.2505, 0.1005, 0.043],
+        opacity: 1.0,
+    },
+];
+
+/// The character creator's eyebrow (and hair) colour swatches, `COLOUR_1` and
+/// `COLOUR_2` of each `<ITEM>` in `EyebrowsColour`, identical in both genders' files.
+/// `COLOUR_1` is the dark tone and `COLOUR_2` the light one (`blue` is black and
+/// blue, `white` is grey and white).
+pub const BROW_PALETTE: &[(&str, [f32; 3], [f32; 3])] = &[
+    ("blondedark", [0.091, 0.064, 0.038], [0.828, 0.703, 0.469]),
+    ("blondelight", [0.163, 0.131, 0.048], [1.000, 0.937, 0.677]),
+    ("browndark", [0.041, 0.016, 0.011], [0.460, 0.185, 0.075]),
+    ("brownlight", [0.084, 0.059, 0.038], [0.533, 0.289, 0.191]),
+    ("black", [0.000, 0.000, 0.000], [0.231, 0.231, 0.231]),
+    ("gingerdark", [0.127, 0.015, 0.012], [0.677, 0.306, 0.043]),
+    ("gingerlight", [0.274, 0.151, 0.052], [1.000, 0.763, 0.424]),
+    ("auburn", [0.032, 0.001, 0.000], [0.764, 0.204, 0.008]),
+    ("greydark", [0.079, 0.079, 0.079], [0.394, 0.394, 0.394]),
+    ("greylight", [0.140, 0.140, 0.140], [0.698, 0.698, 0.698]),
+    ("white", [0.375, 0.375, 0.375], [1.000, 1.000, 1.000]),
+    ("red", [0.045, 0.015, 0.015], [0.878, 0.010, 0.010]),
+    ("purple", [0.070, 0.007, 0.030], [0.878, 0.010, 0.445]),
+    ("pink", [0.142, 0.000, 0.059], [1.000, 0.279, 0.863]),
+    ("blue", [0.000, 0.000, 0.000], [0.245, 0.286, 0.858]),
+];
+
+/// The brow colour of swatch `index` (clamped), as the midpoint of its two tones.
+pub fn brow_swatch(index: usize) -> [f32; 3] {
+    let (_, dark, light) = BROW_PALETTE[index.min(BROW_PALETTE.len() - 1)];
+    [0, 1, 2].map(|c| (dark[c] + light[c]) / 2.0)
+}
 
 /// The layer for a skin texture, by case-insensitive file name.
 pub fn layer_for(texture: &str) -> Option<&'static FaceLayer> {
@@ -127,10 +166,42 @@ mod tests {
         assert_eq!(img, vec![1, 2, 3]);
     }
 
+    /// Both default skin maps get brows. (An earlier version gave the female none,
+    /// believing hers were painted in; that is true of the black, asian and latina
+    /// head maps but not of the default white one, so she had no brows at all.)
     #[test]
-    fn only_the_male_skin_map_gets_brows() {
-        assert!(layer_for("male01_skin_head_white_c.dds").is_some());
-        assert!(layer_for("DATA/X/MALE01_SKIN_HEAD_WHITE_C.DDS").is_some(), "path and case ignored");
-        assert!(layer_for("female01_skin_head_white_c.dds").is_none(), "her brows are baked in");
+    fn both_default_skin_maps_get_brows() {
+        let m = layer_for("male01_skin_head_white_c.dds").expect("male layer");
+        let f = layer_for("FEMALE01_SKIN_HEAD_WHITE_C.DDS").expect("female layer, any case");
+        assert!(m.agf.starts_with("male01_eyebrows"));
+        assert!(f.agf.starts_with("female01_eyebrows"));
+        assert_ne!(m.archive, f.archive, "each gender's masks live in its own rig object");
+        assert!(layer_for(r"DATA\X\MALE01_SKIN_HEAD_WHITE_C.DDS").is_some(), "path ignored");
+        // Other tones' maps are other people's paintings and already carry brows.
+        assert!(layer_for("female01_skin_head_asian_c.dds").is_none());
+    }
+
+    #[test]
+    fn the_default_colour_is_the_browndark_swatch_midpoint() {
+        let (name, dark, light) = BROW_PALETTE[2];
+        assert_eq!(name, "browndark");
+        let mid = [0, 1, 2].map(|c| (dark[c] + light[c]) / 2.0);
+        for l in LAYERS {
+            for c in 0..3 {
+                assert!((l.colour[c] - mid[c]).abs() < 1e-3, "{}: {:?} vs {mid:?}", l.skin, l.colour);
+            }
+        }
+    }
+
+    #[test]
+    fn the_palette_is_the_games_fifteen_swatches() {
+        assert_eq!(BROW_PALETTE.len(), 15);
+        for (name, dark, light) in BROW_PALETTE {
+            assert!(!name.is_empty());
+            for c in 0..3 {
+                assert!((0.0..=1.0).contains(&dark[c]) && (0.0..=1.0).contains(&light[c]), "{name}");
+            }
+        }
+        assert_eq!(brow_swatch(usize::MAX), brow_swatch(14), "an index past the end clamps");
     }
 }
