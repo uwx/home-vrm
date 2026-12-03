@@ -9,8 +9,12 @@
 //! * `VRMC_vrm.schema.json` — `specVersion`, `meta`, `humanoid` are required
 //! * `VRMC_vrm.humanoid.humanBones.schema.json` — 55 names, 15 required
 //! * `VRMC_vrm.meta.schema.json` — `name`, `authors`, `licenseUrl` required
+//! * `VRMC_vrm.expressions.schema.json` — 18 preset names under `preset`,
+//!   arbitrary names under `custom`; a bind is `{node, index, weight}` and the
+//!   weight is bounded to `0..=1`
 //!
-//! We map 52 of 55: the rig has no `leftEye`, `rightEye` or `jaw` bones.
+//! We map 52 of 55: the rig has no `leftEye`, `rightEye` or `jaw` bones, and
+//! `jawopen` is a morph target rather than a bone.
 
 use crate::rig::Rig;
 
@@ -318,8 +322,27 @@ impl Expression {
         Self { name: name.into(), binds }
     }
 
-    pub fn is_preset(&self) -> bool {
-        PRESET_EXPRESSIONS.contains(&self.name.as_str())
+    /// The canonical preset spelling, or `None` for a custom expression.
+    ///
+    /// Normalising means `BlinkLeft` or `blink_left` cannot become a custom
+    /// expression that merely shadows the preset.
+    pub fn preset_name(&self) -> Option<&'static str> {
+        let mut n: String = self
+            .name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        const PREFIX: &str = "blendshape";
+        if n.starts_with(PREFIX) {
+            n.replace_range(..PREFIX.len(), "");
+        }
+        PRESET_EXPRESSIONS.iter().copied().find(|p| {
+            p.chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .eq(n.chars())
+        })
     }
 }
 
@@ -336,8 +359,9 @@ pub fn preset_for_target(name: &str) -> Option<&'static str> {
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    if let Some(rest) = n.strip_prefix("blendshape") {
-        n = rest.to_string();
+    const PREFIX: &str = "blendshape";
+    if n.starts_with(PREFIX) {
+        n.replace_range(..PREFIX.len(), "");
     }
     match n.as_str() {
         "jawopen" => Some("aa"),
@@ -346,7 +370,7 @@ pub fn preset_for_target(name: &str) -> Option<&'static str> {
         _ => PRESET_EXPRESSIONS
             .iter()
             .copied()
-            .find(|p| p.eq_ignore_ascii_case(&n)),
+            .find(|p| p.eq_ignore_ascii_case(n.as_str())),
     }
 }
 
@@ -360,28 +384,27 @@ fn push_bind(groups: &mut Vec<(&'static str, Vec<(u32, f32)>)>, name: &'static s
 /// Expressions for a head's named morph targets, ready to hand to
 /// [`crate::gltf::Morphs`].
 ///
-/// Unnamed targets are skipped, because a VRM expression needs a VRM name. When
-/// both eyelids are present, `blink` is emitted as well and binds both: that is
-/// the preset an auto-blinker drives. Custom expressions are appended by the
-/// caller.
+/// Unnamed targets are skipped, because a VRM expression needs a VRM name; a
+/// caller that names one itself passes an [`Expression`] instead, which lands in
+/// `expressions.custom`. When both eyelids are present, `blink` is emitted as
+/// well and binds both: that is the preset an auto-blinker drives.
 pub fn head_expressions(targets: &[(u32, &str)]) -> Vec<Expression> {
-    let mut groups: Vec<(&'static str, Vec<(u32, f32)>)> = Vec::new();
+    let mut preset: Vec<(&'static str, Vec<(u32, f32)>)> = Vec::new();
     let mut left: Vec<u32> = Vec::new();
     let mut right: Vec<u32> = Vec::new();
     for &(hash, name) in targets {
-        let Some(preset) = preset_for_target(name) else { continue };
-        match preset {
+        let Some(p) = preset_for_target(name) else { continue };
+        match p {
             "blinkLeft" => left.push(hash),
             "blinkRight" => right.push(hash),
             _ => {}
         }
-        push_bind(&mut groups, preset, hash);
+        push_bind(&mut preset, p, hash);
     }
-    if !left.is_empty() && !right.is_empty() && !groups.iter().any(|(n, _)| *n == "blink") {
-        let binds = left.iter().chain(&right).map(|&h| (h, 1.0)).collect();
-        groups.push(("blink", binds));
+    if !left.is_empty() && !right.is_empty() && !preset.iter().any(|(n, _)| *n == "blink") {
+        preset.push(("blink", left.into_iter().chain(right).map(|h| (h, 1.0)).collect()));
     }
-    groups
+    preset
         .into_iter()
         .map(|(name, binds)| Expression::new(name, binds))
         .collect()
@@ -398,7 +421,7 @@ pub fn expressions_json(
     node: usize,
     index_of: impl Fn(u32) -> Option<usize>,
 ) -> Option<String> {
-    let mut preset: Vec<(String, Vec<String>)> = Vec::new();
+    let mut preset: Vec<(&'static str, Vec<String>)> = Vec::new();
     let mut custom: Vec<(String, Vec<String>)> = Vec::new();
     for e in expressions {
         let binds: Vec<String> = e
@@ -406,39 +429,49 @@ pub fn expressions_json(
             .iter()
             .filter_map(|&(hash, weight)| {
                 index_of(hash).map(|i| {
-                    format!(
-                        r#"{{"node":{node},"index":{i},"weight":{}}}"#,
-                        crate::gltf::fmt(weight)
-                    )
+                    // The schema bounds a bind's weight to [0, 1]; a larger
+                    // value is invalid, not a multi-application.
+                    let weight = if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 };
+                    format!(r#"{{"node":{node},"index":{i},"weight":{}}}"#, crate::gltf::fmt(weight))
                 })
             })
             .collect();
         if binds.is_empty() {
             continue;
         }
-        let bucket = if e.is_preset() { &mut preset } else { &mut custom };
-        if let Some((_, all)) = bucket.iter_mut().find(|(n, _)| *n == e.name) {
-            all.extend(binds);
+        // Duplicate names merge: several Home targets can drive one VRM
+        // expression, and a JSON object cannot repeat a key.
+        if let Some(name) = e.preset_name() {
+            match preset.iter().position(|(n, _)| *n == name) {
+                Some(i) => preset[i].1.extend(binds),
+                None => preset.push((name, binds)),
+            }
         } else {
-            bucket.push((e.name.clone(), binds));
+            match custom.iter().position(|(n, _)| *n == e.name) {
+                Some(i) => custom[i].1.extend(binds),
+                None => custom.push((e.name.clone(), binds)),
+            }
         }
     }
     if preset.is_empty() && custom.is_empty() {
         return None;
     }
-    let object = |groups: &[(String, Vec<String>)]| {
-        let entries: Vec<String> = groups
-            .iter()
-            .map(|(n, b)| format!(r#""{}":{{"morphTargetBinds":[{}]}}"#, escape(n), b.join(",")))
-            .collect();
-        format!("{{{}}}", entries.join(","))
-    };
+    // Both buckets are JSON objects keyed by expression name; presets carry the
+    // canonical spelling, custom names the caller's.
+    let preset_entries: Vec<String> = preset
+        .iter()
+        .map(|(n, b)| format!(r#""{}":{{"morphTargetBinds":[{}]}}"#, escape(n), b.join(",")))
+        .collect();
+    let custom_entries: Vec<String> = custom
+        .iter()
+        .map(|(n, b)| format!(r#""{}":{{"morphTargetBinds":[{}]}}"#, escape(n), b.join(",")))
+        .collect();
     let mut parts: Vec<String> = Vec::new();
-    if !preset.is_empty() {
-        parts.push(format!(r#""preset":{}"#, object(&preset)));
+    if !preset_entries.is_empty() {
+        parts.push(format!(r#""preset":{{{}}}"#, preset_entries.join(",")));
     }
-    if !custom.is_empty() {
-        parts.push(format!(r#""custom":{}"#, object(&custom)));
+    if !custom_entries.is_empty() {
+        parts.push(format!(r#""custom":{{{}}}"#, custom_entries.join(",")));
     }
     Some(format!("{{{}}}", parts.join(",")))
 }
@@ -460,16 +493,16 @@ fn member_span(body: &str, key: &str) -> Option<(usize, usize)> {
             continue;
         }
         let start = i;
-        let (mut j, mut esc, mut content) = (i + 1, false, String::new());
+        let (mut j, mut esc, mut escaped) = (i + 1, false, false);
         while j < b.len() {
             match b[j] {
                 _ if esc => {
-                    content.push(b[j] as char);
                     esc = false;
+                    escaped = true;
                 }
                 b'\\' => esc = true,
                 b'"' => break,
-                c => content.push(c as char),
+                _ => {}
             }
             j += 1;
         }
@@ -480,9 +513,18 @@ fn member_span(body: &str, key: &str) -> Option<(usize, usize)> {
         while k < b.len() && b[k].is_ascii_whitespace() {
             k += 1;
         }
-        if k >= b.len() || b[k] != b':' {
+        if k >= b.len() {
             return None;
         }
+        // A string that is not followed by `:` is a value, not a key: skip it
+        // and keep scanning, or `{"name":"expressions"}` would abort the scan.
+        if b[k] != b':' {
+            i = k;
+            continue;
+        }
+        // Only an unescaped key can equal a plain name; the rest need decoding,
+        // which no VRMC_vrm member name requires.
+        let is_target = !escaped && &body[start + 1..j] == key;
         k += 1;
         // Run to the end of the value: the next top-level comma, or the end of
         // the object body. Braces and brackets nest; strings are skipped.
@@ -512,7 +554,7 @@ fn member_span(body: &str, key: &str) -> Option<(usize, usize)> {
             }
             k += 1;
         }
-        if content == key {
+        if is_target {
             return Some((start, k));
         }
         i = k;
@@ -541,8 +583,8 @@ pub fn add_expressions(vrm: &str, expressions: &str) -> String {
     };
     let body = match member_span(body, "expressions") {
         Some((start, end)) => {
-            // Take the separating comma with the member, from whichever side has
-            // one; a lone member has neither.
+            // Take exactly one separating comma with the member, preferring the
+            // one before it; a lone member has neither.
             let bytes = body.as_bytes();
             let mut from = start;
             let mut to = end;
@@ -749,6 +791,29 @@ mod tests {
     }
 
     #[test]
+    fn custom_expressions_are_kept_apart_from_the_presets() {
+        let lips = crate::object::name_hash("lipsdepth_l");
+        let jaw = crate::object::name_hash("jawopen");
+        // A preset and a caller-named custom expression resolve side by side.
+        let e = vec![
+            Expression::new("aa", vec![(jaw, 1.0)]),
+            Expression::new("lipsdepth_l", vec![(lips, 1.0)]),
+        ];
+        let j = expressions_json(&e, 0, |h| {
+            if h == jaw {
+                Some(0)
+            } else if h == lips {
+                Some(1)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+        assert!(j.contains(r#""preset":{"aa":{"morphTargetBinds":[{"node":0,"index":0,"weight":1}]}}"#), "{j}");
+        assert!(j.contains(r#""custom":{"lipsdepth_l":{"morphTargetBinds":[{"node":0,"index":1,"weight":1}]}}"#), "{j}");
+    }
+
+    #[test]
     fn expressions_json_splits_preset_from_custom_and_drops_unresolved_binds() {
         let e = vec![
             Expression::new("aa", vec![(5, 1.0), (6, 1.0)]),
@@ -802,5 +867,18 @@ mod tests {
     fn add_expressions_rejects_non_object_input() {
         assert_eq!(add_expressions("[1,2]", "{}"), "[1,2]");
         assert_eq!(add_expressions(r#"{"a":1}"#, "not json"), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn a_string_value_named_like_the_member_does_not_confuse_the_scan() {
+        // `meta.name` could legitimately be "expressions"; that must not be
+        // mistaken for the member to replace.
+        let base = r#"{"meta":{"name":"expressions"},"humanoid":{"humanBones":{}}}"#;
+        let merged = add_expressions(base, r#"{"preset":{}}"#);
+        let v: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(v["meta"]["name"], "expressions");
+        assert_eq!(v["humanoid"]["humanBones"], serde_json::json!({}));
+        assert_eq!(v["expressions"]["preset"], serde_json::json!({}));
+        assert_eq!(merged.matches(r#""expressions":{"#).count(), 1, "{merged}");
     }
 }

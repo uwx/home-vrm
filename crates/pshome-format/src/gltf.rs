@@ -282,8 +282,9 @@ impl Builder {
             }
             same
         });
-        // Cancelling deltas must not leave a sparse entry that does nothing.
-        d.retain(|(_, delta)| delta.iter().any(|c| *c != 0.0));
+        // Cancelling deltas must not leave a sparse entry that does nothing,
+        // and a sum can overflow to infinity even from finite parts.
+        d.retain(|(_, delta)| delta.iter().any(|c| *c != 0.0) && delta.iter().all(|c| c.is_finite()));
 
         // Every vertex without a sparse entry reads as zero, so the accessor's
         // bounds must include zero even when every delta pushes one way.
@@ -466,25 +467,32 @@ impl<'a> Morphs<'a> {
 /// The slice position must equal the index, because a glTF target is identified
 /// solely by its position in the mesh. Reordering here once, instead of at
 /// every call site, is what keeps a misordered pair from binding the wrong
-/// shape in a viewer. Indices must cover `0..pairs.len()` exactly.
+/// shape in a viewer. Indices must form a contiguous `0..=max` range: a hole
+/// would shift every later target, so it is an error rather than a silent
+/// zero.
 pub fn order_targets(pairs: &[(u32, usize)]) -> Result<Vec<u32>, String> {
-    let mut out = vec![u32::MAX; pairs.len()];
+    let Some(max) = pairs.iter().map(|(_, i)| *i).max() else {
+        return Ok(Vec::new());
+    };
+    // A contiguous range of `pairs.len()` slots has max == len - 1; anything
+    // larger is a caller bug and must not drive an allocation.
+    if max >= pairs.len() {
+        return Err(format!(
+            "morph target index {max} is outside 0..{}",
+            pairs.len()
+        ));
+    }
+    let mut out: Vec<Option<u32>> = vec![None; pairs.len()];
     for &(hash, index) in pairs {
-        let Some(slot) = out.get_mut(index) else {
-            return Err(format!(
-                "morph target index {index} is outside 0..{}",
-                pairs.len()
-            ));
-        };
-        if *slot != u32::MAX {
+        if out[index].is_some() {
             return Err(format!("morph target index {index} is used twice"));
         }
-        *slot = hash;
+        out[index] = Some(hash);
     }
-    match out.iter().position(|h| *h == u32::MAX) {
-        Some(i) => Err(format!("morph target index {i} is missing")),
-        None => Ok(out),
-    }
+    out.into_iter()
+        .enumerate()
+        .map(|(i, h)| h.ok_or_else(|| format!("morph target index {i} is missing")))
+        .collect()
 }
 
 /// Build a GLB with an optional `VRMC_vrm` extension object.
@@ -794,26 +802,49 @@ pub fn build_full_with(
     mesh.push_str(&prims.join(","));
     mesh.push(']');
     if let Some(m) = morphs {
-        if !m.targets.is_empty() {
+        if !m.targets.is_empty() && !prims.is_empty() {
             let w: Vec<String> = (0..m.targets.len())
                 .map(|i| fmt(m.weights.get(i).copied().unwrap_or(0.0)))
                 .collect();
             mesh.push_str(&format!(r#","weights":[{}]"#, w.join(",")));
+            // glTF has no target names, but Blender and friends read the
+            // conventional `extras.targetNames`, which is what turns a target
+            // into a named shape key instead of an anonymous one.
+            let names: Vec<String> = m
+                .targets
+                .iter()
+                .map(|&h| {
+                    let n = crate::mdl::blend::name_of(h)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("{h:08X}"));
+                    format!("\"{}\"", json_escape(&n))
+                })
+                .collect();
+            mesh.push_str(&format!(r#","extras":{{"targetNames":[{}]}}"#, names.join(",")));
         }
     }
     mesh.push('}');
 
     // Expressions bind to the mesh node, whose index is only known now: it
     // follows the bone nodes. The extension value was serialised earlier, so
-    // the `expressions` member is merged into it here.
+    // the `expressions` member is rewritten here. Only the writer knows the
+    // node index, so any block a caller added provisionally is replaced rather
+    // than trusted; with nothing to bind, the member becomes empty.
     let vrm_json: Option<String> = match (vrm, morphs) {
-        (Some(v), Some(m)) if !m.expressions.is_empty() => {
-            let index_of = |hash: u32| m.targets.iter().position(|&h| h == hash);
-            match crate::vrm::expressions_json(m.expressions, mesh_node, index_of) {
-                Some(e) => Some(crate::vrm::add_expressions(v, &e)),
-                // Nothing resolved: keep the extension, drop only the bindings.
-                None => Some(v.to_string()),
-            }
+        // Expressions bind a mesh target; without exported targets there is
+        // nothing to bind, so the caller's value is left alone.
+        (Some(v), Some(m)) if !m.targets.is_empty() && !m.expressions.is_empty() => {
+            // No primitive means nothing to bind; an empty block keeps the
+            // extension valid instead of pointing at a node index that is not
+            // a mesh.
+            let e = if prims.is_empty() {
+                None
+            } else {
+                let index_of = |hash: u32| m.targets.iter().position(|&h| h == hash);
+                crate::vrm::expressions_json(m.expressions, mesh_node, index_of)
+            };
+            let e = e.unwrap_or_else(|| "{}".to_string());
+            Some(crate::vrm::add_expressions(v, &e))
         }
         (v, _) => v.map(str::to_string),
     };
@@ -893,6 +924,55 @@ mod tests {
     fn json_of(glb: &[u8]) -> serde_json::Value {
         let len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
         serde_json::from_slice(&glb[20..20 + len]).expect("GLB JSON must parse")
+    }
+
+    fn bin_of(glb: &[u8]) -> &[u8] {
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let off = 20 + json_len;
+        let len = u32::from_le_bytes([glb[off], glb[off + 1], glb[off + 2], glb[off + 3]]) as usize;
+        &glb[off + 8..off + 8 + len]
+    }
+
+    /// Bytes of one bufferView, as the JSON describes it.
+    fn view_bytes<'a>(glb: &'a [u8], j: &serde_json::Value, view: usize) -> &'a [u8] {
+        let v = &j["bufferViews"][view];
+        let start = v["byteOffset"].as_u64().unwrap() as usize;
+        let len = v["byteLength"].as_u64().unwrap() as usize;
+        &bin_of(glb)[start..start + len]
+    }
+
+    /// The sparse index list of a morph accessor, decoded from the BIN chunk.
+    fn sparse_indices(glb: &[u8], j: &serde_json::Value, acc: &serde_json::Value) -> Vec<u32> {
+        let sparse = &acc["sparse"];
+        let count = sparse["count"].as_u64().unwrap() as usize;
+        let view = sparse["indices"]["bufferView"].as_u64().unwrap() as usize;
+        let bytes = view_bytes(glb, j, view);
+        match sparse["indices"]["componentType"].as_u64().unwrap() {
+            5123 => bytes
+                .chunks_exact(2)
+                .take(count)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]) as u32)
+                .collect(),
+            _ => bytes
+                .chunks_exact(4)
+                .take(count)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+        }
+    }
+
+    fn sparse_values(glb: &[u8], j: &serde_json::Value, acc: &serde_json::Value) -> Vec<[f32; 3]> {
+        let sparse = &acc["sparse"];
+        let count = sparse["count"].as_u64().unwrap() as usize;
+        let view = sparse["values"]["bufferView"].as_u64().unwrap() as usize;
+        view_bytes(glb, j, view)
+            .chunks_exact(12)
+            .take(count)
+            .map(|c| {
+                let f = |i: usize| f32::from_le_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]);
+                [f(0), f(4), f(8)]
+            })
+            .collect()
     }
 
     /// Two interleaved elements: the first carries both targets, the second only
@@ -986,7 +1066,8 @@ mod tests {
     fn sparse_targets_are_sorted_and_cover_the_deltas() {
         let m = two_element_model();
         let targets = [9u32];
-        let j = json_of(&build_full_with(&m, None, None, None, Some(&Morphs::new(&targets))));
+        let glb = build_full_with(&m, None, None, None, Some(&Morphs::new(&targets)));
+        let j = json_of(&glb);
         let prim = &j["meshes"][0]["primitives"][0];
         let acc = &j["accessors"][prim["targets"][0]["POSITION"].as_u64().unwrap() as usize];
         let sparse = &acc["sparse"];
@@ -995,6 +1076,64 @@ mod tests {
         // Bounds include the implied zero, so a one-way push has a zero extreme.
         assert_eq!(acc["min"], serde_json::json!([0, 0, -0.2]));
         assert_eq!(acc["max"], serde_json::json!([0, 0, 0]));
+        // And the bytes agree with the JSON.
+        assert_eq!(sparse_indices(&glb, &j, acc), vec![2]);
+        assert_eq!(sparse_values(&glb, &j, acc), vec![[0.0, 0.0, -0.2]]);
+    }
+
+    #[test]
+    fn unsorted_and_duplicate_deltas_are_ordered_and_summed() {
+        let stream = |data: Vec<f32>| Stream {
+            name_hash: attr::POSITION,
+            offset: 0,
+            component: ComponentType::Float32,
+            size: 3,
+            normalized: false,
+            data,
+        };
+        // Deliberately out of order, with vertex 2 listed twice, plus a
+        // dead entry (zero delta), an out-of-range vertex and a NaN.
+        let m = Mdl {
+            version: 0x100,
+            skeleton_id: 0,
+            joint_count: 0,
+            elements: vec![Element {
+                name_hash: 0,
+                primitive_type: 6,
+                indices: vec![0, 1, 2],
+                num_vertices: 3,
+                vertex_stride: 12,
+                streams: vec![stream(vec![0.0; 9])],
+                material_hash: 0,
+                flags: 0,
+                explicit_material: None,
+                blend: vec![BlendTarget {
+                    name_hash: 7,
+                    deltas: vec![
+                        (2, [0.1, 0.0, 0.0]),
+                        (0, [0.5, 0.0, 0.0]),
+                        (2, [0.1, 0.0, 0.0]),
+                        (1, [0.0; 3]),
+                        (99, [9.0, 9.0, 9.0]),
+                        (1, [f32::NAN, 0.0, 0.0]),
+                    ],
+                }],
+            }],
+            materials: Vec::new(),
+            bound: [0.0; 4],
+            lod: 0,
+        };
+        let targets = [7u32];
+        let glb = build_full_with(&m, None, None, None, Some(&Morphs::new(&targets)));
+        let j = json_of(&glb);
+        let acc = &j["accessors"][j["meshes"][0]["primitives"][0]["targets"][0]["POSITION"]
+            .as_u64()
+            .unwrap() as usize];
+        assert_eq!(sparse_indices(&glb, &j, acc), vec![0, 2], "sorted, unique, in range");
+        let values = sparse_values(&glb, &j, acc);
+        assert_eq!(values.len(), 2);
+        assert!((values[0][0] - 0.5).abs() < 1e-6);
+        assert!((values[1][0] - 0.2).abs() < 1e-6, "duplicates summed: {:?}", values[1]);
     }
 
     #[test]
@@ -1005,15 +1144,17 @@ mod tests {
         let morphs = Morphs::new(&targets).with_weights(&weights);
         let j = json_of(&build_full_with(&m, None, None, None, Some(&morphs)));
         assert_eq!(j["meshes"][0]["weights"], serde_json::json!([0.25, 0]));
+        // Unnamed targets still get a stable, unique name in `extras`.
+        assert_eq!(j["meshes"][0]["extras"]["targetNames"], serde_json::json!(["00000007", "00000009"]));
     }
 
     #[test]
     fn order_targets_rejects_gaps_and_duplicates() {
         assert_eq!(order_targets(&[(9, 1), (7, 0)]).unwrap(), vec![7, 9]);
-        assert!(order_targets(&[(7, 0), (9, 2)]).is_err(), "index out of range");
+        assert!(order_targets(&[(7, 0), (9, 2)]).is_err(), "index past the end");
         assert!(order_targets(&[(7, 0), (9, 0)]).is_err(), "duplicate index");
-        // A gap in the middle is as wrong as an index past the end.
         assert!(order_targets(&[(7, 0), (9, 2), (8, 2)]).is_err(), "two hashes, one slot");
+        assert_eq!(order_targets(&[]).unwrap(), Vec::<u32>::new());
     }
 
     #[test]
