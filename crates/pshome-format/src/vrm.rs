@@ -276,6 +276,299 @@ pub fn missing_required(rig: &Rig) -> Vec<&'static str> {
         .collect()
 }
 
+/// The eighteen preset expression names in `VRMC_vrm.expressions.preset`.
+pub const PRESET_EXPRESSIONS: &[&str] = &[
+    "happy",
+    "angry",
+    "sad",
+    "relaxed",
+    "surprised",
+    "aa",
+    "ih",
+    "ou",
+    "ee",
+    "oh",
+    "blink",
+    "blinkLeft",
+    "blinkRight",
+    "lookUp",
+    "lookDown",
+    "lookLeft",
+    "lookRight",
+    "neutral",
+];
+
+/// One VRM expression and the morph targets that drive it.
+///
+/// Binds are by name hash rather than target index: the caller knows the head's
+/// blend-target hashes, while only the glTF writer knows the target order it
+/// emitted. Resolution happens at assembly time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Expression {
+    /// VRM expression name. A preset name is written under `preset`, any other
+    /// name under `custom`, which the schema leaves open.
+    pub name: String,
+    /// `(morph target hash, weight)`: the target weight applied at expression
+    /// value 1.
+    pub binds: Vec<(u32, f32)>,
+}
+
+impl Expression {
+    pub fn new(name: impl Into<String>, binds: Vec<(u32, f32)>) -> Self {
+        Self { name: name.into(), binds }
+    }
+
+    pub fn is_preset(&self) -> bool {
+        PRESET_EXPRESSIONS.contains(&self.name.as_str())
+    }
+}
+
+/// The VRM preset expression a Home morph-target name drives.
+///
+/// `mdl::blend::name_of` gives the Home names: `jawopen` opens the mouth, so it
+/// is `aa`, and `blink_l`/`blink_r` are the two eyelids. A target already named
+/// after a VRM preset is accepted too, in any case and with separators or a
+/// `blendShape` prefix, so both spellings reach the same preset. Anything else
+/// returns `None` and is left to the caller as a custom expression.
+pub fn preset_for_target(name: &str) -> Option<&'static str> {
+    let mut n: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if let Some(rest) = n.strip_prefix("blendshape") {
+        n = rest.to_string();
+    }
+    match n.as_str() {
+        "jawopen" => Some("aa"),
+        "blinkl" => Some("blinkLeft"),
+        "blinkr" => Some("blinkRight"),
+        _ => PRESET_EXPRESSIONS
+            .iter()
+            .copied()
+            .find(|p| p.eq_ignore_ascii_case(&n)),
+    }
+}
+
+fn push_bind(groups: &mut Vec<(&'static str, Vec<(u32, f32)>)>, name: &'static str, hash: u32) {
+    match groups.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, binds)) => binds.push((hash, 1.0)),
+        None => groups.push((name, vec![(hash, 1.0)])),
+    }
+}
+
+/// Expressions for a head's named morph targets, ready to hand to
+/// [`crate::gltf::Morphs`].
+///
+/// Unnamed targets are skipped, because a VRM expression needs a VRM name. When
+/// both eyelids are present, `blink` is emitted as well and binds both: that is
+/// the preset an auto-blinker drives. Custom expressions are appended by the
+/// caller.
+pub fn head_expressions(targets: &[(u32, &str)]) -> Vec<Expression> {
+    let mut groups: Vec<(&'static str, Vec<(u32, f32)>)> = Vec::new();
+    let mut left: Vec<u32> = Vec::new();
+    let mut right: Vec<u32> = Vec::new();
+    for &(hash, name) in targets {
+        let Some(preset) = preset_for_target(name) else { continue };
+        match preset {
+            "blinkLeft" => left.push(hash),
+            "blinkRight" => right.push(hash),
+            _ => {}
+        }
+        push_bind(&mut groups, preset, hash);
+    }
+    if !left.is_empty() && !right.is_empty() && !groups.iter().any(|(n, _)| *n == "blink") {
+        let binds = left.iter().chain(&right).map(|&h| (h, 1.0)).collect();
+        groups.push(("blink", binds));
+    }
+    groups
+        .into_iter()
+        .map(|(name, binds)| Expression::new(name, binds))
+        .collect()
+}
+
+/// The `expressions` member of `VRMC_vrm`, built from `expressions`.
+///
+/// `node` is the glTF node carrying the mesh, and `index_of` resolves a target
+/// hash to its morph-target index in that mesh. Binds that do not resolve — and
+/// expressions left with no bind — are dropped. Returns `None` when nothing
+/// remains, so a VRM without expressions is left untouched.
+pub fn expressions_json(
+    expressions: &[Expression],
+    node: usize,
+    index_of: impl Fn(u32) -> Option<usize>,
+) -> Option<String> {
+    let mut preset: Vec<(String, Vec<String>)> = Vec::new();
+    let mut custom: Vec<(String, Vec<String>)> = Vec::new();
+    for e in expressions {
+        let binds: Vec<String> = e
+            .binds
+            .iter()
+            .filter_map(|&(hash, weight)| {
+                index_of(hash).map(|i| {
+                    format!(
+                        r#"{{"node":{node},"index":{i},"weight":{}}}"#,
+                        crate::gltf::fmt(weight)
+                    )
+                })
+            })
+            .collect();
+        if binds.is_empty() {
+            continue;
+        }
+        let bucket = if e.is_preset() { &mut preset } else { &mut custom };
+        if let Some((_, all)) = bucket.iter_mut().find(|(n, _)| *n == e.name) {
+            all.extend(binds);
+        } else {
+            bucket.push((e.name.clone(), binds));
+        }
+    }
+    if preset.is_empty() && custom.is_empty() {
+        return None;
+    }
+    let object = |groups: &[(String, Vec<String>)]| {
+        let entries: Vec<String> = groups
+            .iter()
+            .map(|(n, b)| format!(r#""{}":{{"morphTargetBinds":[{}]}}"#, escape(n), b.join(",")))
+            .collect();
+        format!("{{{}}}", entries.join(","))
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if !preset.is_empty() {
+        parts.push(format!(r#""preset":{}"#, object(&preset)));
+    }
+    if !custom.is_empty() {
+        parts.push(format!(r#""custom":{}"#, object(&custom)));
+    }
+    Some(format!("{{{}}}", parts.join(",")))
+}
+
+/// Byte span of a top-level member in a JSON object body (the text between the
+/// braces), from its key through the end of its value.
+///
+/// A byte scan is used instead of a `serde_json` round-trip because `Map` is
+/// sorted by default, which would reorder `specVersion`/`meta`/`humanoid` and
+/// rewrite the extension beyond what this merge is meant to touch.
+fn member_span(body: &str, key: &str) -> Option<(usize, usize)> {
+    let b = body.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' if depth == 0 => {
+                let start = i;
+                let (mut j, mut esc, mut content) = (i + 1, false, String::new());
+                while j < b.len() {
+                    match b[j] {
+                        _ if esc => {
+                            content.push(b[j] as char);
+                            esc = false;
+                        }
+                        b'\\' => esc = true,
+                        b'"' => break,
+                        c => content.push(c as char),
+                    }
+                    j += 1;
+                }
+                if content == key {
+                    // Skip `:` and any whitespace, then run to the value's end:
+                    // the next top-level comma, or the closing brace.
+                    let mut k = j + 1;
+                    while k < b.len() && b[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < b.len() && b[k] == b':' {
+                        k += 1;
+                    }
+                    let (mut nested, mut in_str, mut esc) = (0isize, false, false);
+                    while k < b.len() {
+                        let c = b[k];
+                        if in_str {
+                            match c {
+                                _ if esc => esc = false,
+                                b'\\' => esc = true,
+                                b'"' => in_str = false,
+                                _ => {}
+                            }
+                        } else {
+                            match c {
+                                b'"' => in_str = true,
+                                b'{' | b'[' => nested += 1,
+                                b'}' | b']' if nested == 0 => break,
+                                b'}' | b']' => nested -= 1,
+                                b',' if nested == 0 => break,
+                                _ => {}
+                            }
+                        }
+                        k += 1;
+                    }
+                    return Some((start, k));
+                }
+                i = j + 1;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Insert the `expressions` object into a serialised `VRMC_vrm` extension,
+/// replacing any member already there.
+///
+/// The extension is serialised before the glTF writer knows the mesh node
+/// index, so the bindings are merged afterwards, and a caller may already have
+/// added a provisional block. Replacing rather than appending keeps the JSON
+/// free of duplicate keys. A value that is not a JSON object is returned
+/// unchanged rather than corrupted.
+pub fn add_expressions(vrm: &str, expressions: &str) -> String {
+    let Ok(serde_json::Value::Object(_)) = serde_json::from_str::<serde_json::Value>(vrm) else {
+        return vrm.to_string();
+    };
+    if serde_json::from_str::<serde_json::Value>(expressions).is_err() {
+        return vrm.to_string();
+    }
+    let trimmed = vrm.trim();
+    let Some(body) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return vrm.to_string();
+    };
+    let body = match member_span(body, "expressions") {
+        Some((start, end)) => {
+            // Take the separating comma with the member, from whichever side has
+            // one; a lone member has neither.
+            let bytes = body.as_bytes();
+            let mut from = start;
+            let mut to = end;
+            let mut p = start;
+            while p > 0 && bytes[p - 1].is_ascii_whitespace() {
+                p -= 1;
+            }
+            if p > 0 && bytes[p - 1] == b',' {
+                from = p - 1;
+            } else {
+                let mut q = end;
+                while q < bytes.len() && bytes[q].is_ascii_whitespace() {
+                    q += 1;
+                }
+                if q < bytes.len() && bytes[q] == b',' {
+                    to = q + 1;
+                }
+            }
+            format!("{}{}", &body[..from], &body[to..])
+        }
+        None => body.to_string(),
+    };
+    let comma = if body.trim().is_empty() { "" } else { "," };
+    format!(r#"{{{body}{comma}"expressions":{expressions}}}"#)
+}
+
 /// Serialise the `VRMC_vrm` extension object (the value of `extensions.VRMC_vrm`).
 pub fn extension_json(rig: &Rig, meta: &Meta) -> String {
     let bones: Vec<String> = human_bones(rig)
@@ -424,5 +717,64 @@ mod tests {
         assert_eq!(m.avatar_permission, "onlyAuthor");
         assert!(!m.allow_redistribution);
         assert_eq!(m.modification, "prohibited");
+    }
+
+    #[test]
+    fn home_target_names_map_to_vrm_presets() {
+        assert_eq!(preset_for_target("jawopen"), Some("aa"));
+        assert_eq!(preset_for_target("blink_l"), Some("blinkLeft"));
+        assert_eq!(preset_for_target("blink_r"), Some("blinkRight"));
+        assert_eq!(preset_for_target("blink"), Some("blink"));
+        // A name already spelled the VRM way, with any case or separators.
+        assert_eq!(preset_for_target("blendShape.blinkLeft"), Some("blinkLeft"));
+        assert_eq!(preset_for_target("BlendShape_AA"), Some("aa"));
+        assert_eq!(preset_for_target("happy"), Some("happy"));
+        assert_eq!(preset_for_target("lipsdepth_l"), None);
+    }
+
+    #[test]
+    fn head_expressions_add_a_combined_blink_only_when_both_eyes_exist() {
+        let l = crate::object::name_hash("blink_l");
+        let r = crate::object::name_hash("blink_r");
+        let jaw = crate::object::name_hash("jawopen");
+        let e = head_expressions(&[(l, "blink_l"), (r, "blink_r"), (jaw, "jawopen")]);
+        let names: Vec<&str> = e.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["blinkLeft", "blinkRight", "aa", "blink"]);
+        let blink = e.iter().find(|e| e.name == "blink").unwrap();
+        assert_eq!(blink.binds, vec![(l, 1.0), (r, 1.0)]);
+
+        let only_left = head_expressions(&[(l, "blink_l")]);
+        assert_eq!(only_left.len(), 1);
+        assert_eq!(only_left[0].name, "blinkLeft");
+    }
+
+    #[test]
+    fn expressions_json_splits_preset_from_custom_and_drops_unresolved_binds() {
+        let e = vec![
+            Expression::new("aa", vec![(5, 1.0), (6, 1.0)]),
+            Expression::new("mouthCorner", vec![(7, 0.5)]),
+            Expression::new("gone", vec![(8, 1.0)]),
+        ];
+        let j = expressions_json(&e, 3, |h| match h {
+            5 | 7 => Some(0),
+            6 => Some(1),
+            _ => None,
+        })
+        .unwrap();
+        assert!(j.contains(r#""preset":{"aa":{"morphTargetBinds":[{"node":3,"index":0,"weight":1},{"node":3,"index":1,"weight":1}]}}"#), "{j}");
+        assert!(j.contains(r#""custom":{"mouthCorner":{"morphTargetBinds":[{"node":3,"index":0,"weight":0.5}]}}"#), "{j}");
+        assert!(!j.contains("gone"), "{j}");
+        assert!(expressions_json(&e, 3, |_| None).is_none());
+    }
+
+    #[test]
+    fn add_expressions_keeps_the_rest_of_the_extension() {
+        let base = extension_json(&FEMALE, &Meta::default());
+        let merged = add_expressions(&base, r#"{"preset":{}}"#);
+        let v: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(v["specVersion"], "1.0");
+        assert_eq!(v["expressions"]["preset"], serde_json::json!({}));
+        // A non-JSON value is passed through rather than mangled.
+        assert_eq!(add_expressions("not json", "{}"), "not json");
     }
 }

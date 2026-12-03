@@ -1059,22 +1059,39 @@ Verified on the female head: `41=-1` moves 609 vertices in the jaw region
 (y 1.50-1.65 m, below the nose) downward by up to 35 mm and forward by up to
 31 mm, while the rest of the head is untouched.
 
-This bakes the expression into the mesh rather than exporting glTF morph targets
-plus VRM expression binds. A VRM with live expressions still needs per-primitive
-morph targets, which the merged body+head mesh cannot share; baking is what the
-presets need and what was verifiable here.
+### Live expressions
+
+Exports also carry the head's morphs as real glTF targets, so a VRM viewer can
+animate them instead of baking one expression in:
+
+| expression | target | vertices | motion |
+|---|---|---|---|
+| `aa` | `jawopen` | 609 | 35 mm down, 31 mm forward |
+| `blinkLeft` | `blink_l` | 27 | 9 mm, mean x +0.030 |
+| `blinkRight` | `blink_r` | 27 | 9 mm, mean x -0.035 |
+| `blink` | both eyelids | - | the pair, for an auto-blinker |
+
+Every primitive declares the same target list (glTF requires it), and a
+primitive that has no delta for a target gets an explicit all-zero accessor. The
+one vertex shared by `blink_l` and `blink_r` is where the two lids meet.
+Left and right are checked against geometry, not the hash's name: the two means
+are mirrored about the face's centre.
+
+Morph deltas are carried through the head rebake with the same per-vertex skin
+blend as POSITION, as directions rather than points - the base position already
+picked up each bone's translation.
 
 **What is feasible, in order of value**
 
-1. Export the head's morph targets as glTF morph targets with VRM 1.0
-   expressions: `blink` / `blinkLeft` / `blinkRight` from `blink_l/r`, `aa` from
-   `jawopen`. These are already named. This is what a VTuber model needs and what a
-   baked backend export does not give.
-2. Use the existing BAR reader and `--game-dir` to load the six real irises and
+1. Use the existing BAR reader and `--game-dir` to load the six real irises and
    skin feature layers for export, rather than approximations.
-3. Face knobs, by baking: label each target from its region and direction, verify
-   each one visually, and apply `weight x delta` at export as `body.rs` does.
-4. Race morphs, once the target-to-race mapping is checked.
+2. Race morphs, once the target-to-race mapping is checked. The evaluator already
+   produces the race blendshape weights; only their identity is unverified.
+3. Makeup, from the COREDATA layer masks (already extracted, not yet applied).
+4. More expression presets. `head_expressions` currently emits `aa`, `blink`,
+   `blinkLeft` and `blinkRight`; the remaining 46 named targets (`jawout`,
+   `lipsdepth_l/r`, ...) could be bound as custom expressions once their
+   geometry has been checked the way `blink` was.
 
 ### Skin tones
 

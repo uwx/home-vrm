@@ -558,9 +558,48 @@ fn finish_export(
                 .map(|s| s.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| meta.name.clone());
+    // Live expressions: name the head's own morph targets, bind them to VRM
+    // expression presets, and let the exporter emit target accessors. Without
+    // targets this is exactly the old path.
+    // One entry per hash: elements share a target list, so collecting straight
+    // from every element would bind the same target several times.
+    let mut named: Vec<(u32, &str)> = Vec::new();
+    for t in m.elements.iter().flat_map(|e| e.blend.iter()) {
+        if let Some(name) = pshome_format::mdl::blend::name_of(t.name_hash) {
+            if !named.iter().any(|&(h, _)| h == t.name_hash) {
+                named.push((t.name_hash, name));
+            }
+        }
+    }
+    let mut targets: Vec<u32> = Vec::new();
+    for &(h, _) in &named {
+        if !targets.contains(&h) {
+            targets.push(h);
+        }
+    }
+    let expressions = vrm::head_expressions(&named);
     let ext = vrm::extension_json(rig, &meta);
+    let ext = if targets.is_empty() {
+        ext
+    } else {
+        match vrm::expressions_json(&expressions, 0, |h| targets.iter().position(|&t| t == h)) {
+            Some(expr) => vrm::add_expressions(&ext, &expr),
+            None => ext,
+        }
+    };
 
-    let glb = gltf::build_full(&m, Some((&final_sk, rig, &final_pose)), resolver, Some(&ext));
+    let morphs = if targets.is_empty() {
+        None
+    } else {
+        Some(gltf::Morphs::new(&targets).with_expressions(&expressions))
+    };
+    let glb = gltf::build_full_with(
+        &m,
+        Some((&final_sk, rig, &final_pose)),
+        resolver,
+        Some(&ext),
+        morphs.as_ref(),
+    );
     if let Err(e) = std::fs::write(out, &glb) {
         eprintln!("cannot write {}: {e}", out.display());
         return ExitCode::FAILURE;

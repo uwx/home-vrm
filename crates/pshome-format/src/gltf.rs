@@ -1,7 +1,8 @@
 //! Minimal GLB (binary glTF 2.0) writer.
 //!
 //! Scope: one mesh, one primitive per MDL element, optional skinning, optional
-//! embedded PNG textures. No VRM extension yet — that is M2.
+//! embedded PNG textures, optional live morph targets and the `VRMC_vrm`
+//! extension that binds them to expressions.
 //!
 //! The only useful definition of correct for a binary container is that it loads
 //! in a real viewer, so the writer keeps to the spec tightly:
@@ -11,6 +12,8 @@
 //! * `byteStride` appears **only** on vertex-attribute views, since the spec
 //!   forbids it on index and matrix views;
 //! * `POSITION` carries `min`/`max`, which glTF requires for skinned meshes;
+//! * every primitive of the mesh declares the same morph targets, in the same
+//!   order, because a VRM expression binds a target by mesh-wide index;
 //! * `JOINTS_0` is `u8` VEC4 and `WEIGHTS_0` is `f32` VEC4, renormalised,
 //!   because MDL stores 4 indices but only 3 weights.
 
@@ -20,12 +23,14 @@ use crate::mdl::{attr, Element, Mdl};
 use crate::pose::Pose;
 use crate::rig::Rig;
 use crate::skn::Skeleton;
+use crate::vrm;
 
 const ARRAY_BUFFER: u32 = 34962;
 const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 const FLOAT: u32 = 5126;
 const UNSIGNED_BYTE: u32 = 5121;
 const UNSIGNED_SHORT: u32 = 5123;
+const UNSIGNED_INT: u32 = 5125;
 
 /// Texture semantic hashes, from `Home.Model.Load.dll`'s name table.
 mod tex_semantic {
@@ -242,6 +247,110 @@ impl Builder {
         self.push_view_accessor(start, len, ELEMENT_ARRAY_BUFFER, UNSIGNED_SHORT, "SCALAR", vals.len(), false, None, None)
     }
 
+    /// Append a POSITION morph target and return its accessor index.
+    ///
+    /// Sparse is the right encoding here: a target moves a few hundred of the
+    /// head's vertices, so a dense VEC3 per vertex would be megabytes of zeros
+    /// per target. Deltas are sorted because the spec requires strictly
+    /// increasing sparse indices, and the base is left undefined — that means
+    /// zero-initialised, so no base buffer is needed either.
+    ///
+    /// A target that moves nothing gets an accessor with no buffer view at all:
+    /// still one entry per primitive, as glTF demands, and zero bytes on disk.
+    fn push_morph_positions(&mut self, deltas: &[(u32, [f32; 3])], nv: usize) -> usize {
+        let mut d: Vec<(u32, [f32; 3])> = deltas
+            .iter()
+            .copied()
+            .filter(|(v, delta)| {
+                // glTF forbids non-finite morph data, and a delta that moves
+                // nothing is indistinguishable from an omitted one.
+                (*v as usize) < nv
+                    && delta.iter().all(|c| c.is_finite())
+                    && delta.iter().any(|c| *c != 0.0)
+            })
+            .collect();
+        d.sort_by_key(|(v, _)| *v);
+        // Duplicate indices would violate the "strictly increasing" rule; the
+        // deltas are additive, so merging them keeps the meaning. `dedup_by`
+        // removes its first argument, so the sum lands in the surviving one.
+        d.dedup_by(|dup, kept| {
+            let same = dup.0 == kept.0;
+            if same {
+                for k in 0..3 {
+                    kept.1[k] += dup.1[k];
+                }
+            }
+            same
+        });
+        // Cancelling deltas must not leave a sparse entry that does nothing.
+        d.retain(|(_, delta)| delta.iter().any(|c| *c != 0.0));
+
+        // Every vertex without a sparse entry reads as zero, so the accessor's
+        // bounds must include zero even when every delta pushes one way.
+        let mut min = [0f32; 3];
+        let mut max = [0f32; 3];
+        for (_, delta) in &d {
+            for k in 0..3 {
+                min[k] = min[k].min(delta[k]);
+                max[k] = max[k].max(delta[k]);
+            }
+        }
+
+        if d.is_empty() {
+            let index = self.accessors.len();
+            self.accessors.push(format!(
+                r#"{{"componentType":{},"count":{},"type":"VEC3","min":[0,0,0],"max":[0,0,0]}}"#,
+                FLOAT, nv
+            ));
+            return index;
+        }
+
+        let idx_component = if nv <= u16::MAX as usize { UNSIGNED_SHORT } else { UNSIGNED_INT };
+        self.pad4();
+        let indices_start = self.bin.len();
+        for (v, _) in &d {
+            if idx_component == UNSIGNED_SHORT {
+                self.bin.extend_from_slice(&(*v as u16).to_le_bytes());
+            } else {
+                self.bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let indices_len = self.bin.len() - indices_start;
+        let indices_view = self.views.len();
+        self.views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+            indices_start, indices_len
+        ));
+
+        self.pad4();
+        let values_start = self.bin.len();
+        for (_, delta) in &d {
+            for c in delta {
+                self.bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let values_len = self.bin.len() - values_start;
+        let values_view = self.views.len();
+        self.views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+            values_start, values_len
+        ));
+
+        let index = self.accessors.len();
+        self.accessors.push(format!(
+            r#"{{"componentType":{},"count":{},"type":"VEC3","min":[{},{},{}],"max":[{},{},{}],"sparse":{{"count":{},"indices":{{"bufferView":{},"componentType":{}}},"values":{{"bufferView":{}}}}}}}"#,
+            FLOAT,
+            nv,
+            fmt(min[0]), fmt(min[1]), fmt(min[2]),
+            fmt(max[0]), fmt(max[1]), fmt(max[2]),
+            d.len(),
+            indices_view,
+            idx_component,
+            values_view
+        ));
+        index
+    }
+
     /// Embed a PNG and return a texture index (creating an image + sampler once).
     fn push_texture(&mut self, key: &str, png: Vec<u8>) -> usize {
         if let Some(i) = self.tex_cache.get(key) {
@@ -274,7 +383,7 @@ impl Builder {
 }
 
 /// Format a float for JSON without emitting `inf`/`NaN` tokens.
-fn fmt(v: f32) -> String {
+pub(crate) fn fmt(v: f32) -> String {
     if !v.is_finite() {
         return "0".into();
     }
@@ -316,6 +425,68 @@ pub fn build_with(
     build_full(mdl, skel, resolve, None)
 }
 
+/// Live morph targets plus the VRM expressions that drive them.
+///
+/// `targets` is the mesh's morph-target order: position `i` in the slice is
+/// morph target `i` in every primitive, which is how a caller passes its
+/// `(hash, index)` pairs. The model's own delta lists are looked up by hash at
+/// build time, so elements that carry no delta for a target still get an empty
+/// target entry and the primitive counts stay equal.
+///
+/// Expressions bind by hash too; the writer resolves them against `targets`
+/// once the mesh node index is known. Targets the caller does not order here
+/// are not exported.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Morphs<'a> {
+    pub targets: &'a [u32],
+    /// Default morph weights, one per target. Missing entries are zero.
+    pub weights: &'a [f32],
+    pub expressions: &'a [vrm::Expression],
+}
+
+impl<'a> Morphs<'a> {
+    /// Morph targets in mesh order, all at weight zero, with no expressions.
+    pub fn new(targets: &'a [u32]) -> Self {
+        Self { targets, weights: &[], expressions: &[] }
+    }
+
+    pub fn with_weights(mut self, weights: &'a [f32]) -> Self {
+        self.weights = weights;
+        self
+    }
+
+    pub fn with_expressions(mut self, expressions: &'a [vrm::Expression]) -> Self {
+        self.expressions = expressions;
+        self
+    }
+}
+
+/// Turn `(target hash, morph index)` pairs into the hash slice [`Morphs`] wants.
+///
+/// The slice position must equal the index, because a glTF target is identified
+/// solely by its position in the mesh. Reordering here once, instead of at
+/// every call site, is what keeps a misordered pair from binding the wrong
+/// shape in a viewer. Indices must cover `0..pairs.len()` exactly.
+pub fn order_targets(pairs: &[(u32, usize)]) -> Result<Vec<u32>, String> {
+    let mut out = vec![u32::MAX; pairs.len()];
+    for &(hash, index) in pairs {
+        let Some(slot) = out.get_mut(index) else {
+            return Err(format!(
+                "morph target index {index} is outside 0..{}",
+                pairs.len()
+            ));
+        };
+        if *slot != u32::MAX {
+            return Err(format!("morph target index {index} is used twice"));
+        }
+        *slot = hash;
+    }
+    match out.iter().position(|h| *h == u32::MAX) {
+        Some(i) => Err(format!("morph target index {i} is missing")),
+        None => Ok(out),
+    }
+}
+
 /// Build a GLB with an optional `VRMC_vrm` extension object.
 ///
 /// `vrm` is the serialised value of `extensions.VRMC_vrm`; when present the
@@ -325,6 +496,20 @@ pub fn build_full(
     skel: Option<(&Skeleton, &Rig, &Pose)>,
     resolve: Option<TextureResolver<'_>>,
     vrm: Option<&str>,
+) -> Vec<u8> {
+    build_full_with(mdl, skel, resolve, vrm, None)
+}
+
+/// Build a GLB with morph targets and the `VRMC_vrm` expressions binding them.
+///
+/// With `morphs` absent this is exactly [`build_full`]: no `targets`, no
+/// `weights`, and the extension value untouched.
+pub fn build_full_with(
+    mdl: &Mdl,
+    skel: Option<(&Skeleton, &Rig, &Pose)>,
+    resolve: Option<TextureResolver<'_>>,
+    vrm: Option<&str>,
+    morphs: Option<&Morphs<'_>>,
 ) -> Vec<u8> {
     let mut b = Builder::new();
     let mut prims: Vec<String> = Vec::new();
@@ -495,12 +680,34 @@ pub fn build_full(
         }
 
         let ia = b.push_u16_indices(&tris);
-        prims.push(format!(
-            r#"{{"attributes":{{{}}},"indices":{}{},"mode":4}}"#,
+        // One target entry per caller-supplied target, whether or not this
+        // element carries deltas for it: glTF requires the same target count on
+        // every primitive of the mesh, and the VRM binds by index.
+        let mut morph_targets: Vec<String> = Vec::new();
+        if let Some(m) = morphs {
+            let nv = pos.len() / 3;
+            for &hash in m.targets {
+                let deltas = e
+                    .blend
+                    .iter()
+                    .find(|t| t.name_hash == hash)
+                    .map(|t| t.deltas.as_slice())
+                    .unwrap_or(&[]);
+                let acc = b.push_morph_positions(deltas, nv);
+                morph_targets.push(format!(r#"{{"POSITION":{acc}}}"#));
+            }
+        }
+        let mut prim = format!(
+            r#"{{"attributes":{{{}}},"indices":{}{},"mode":4"#,
             attrs.join(","),
             ia,
             mat_ref
-        ));
+        );
+        if !morph_targets.is_empty() {
+            prim.push_str(&format!(r#","targets":[{}]"#, morph_targets.join(",")));
+        }
+        prim.push('}');
+        prims.push(prim);
     }
 
     // ---- nodes ------------------------------------------------------------
@@ -581,11 +788,39 @@ pub fn build_full(
     b.pad4();
     let bin = std::mem::take(&mut b.bin);
 
+    // Default weights are one entry per target, in mesh order; a target the
+    // caller gave no weight for starts at zero, as VRM expects.
+    let mut mesh = String::from(r#"{"primitives":["#);
+    mesh.push_str(&prims.join(","));
+    mesh.push(']');
+    if let Some(m) = morphs {
+        if !m.targets.is_empty() {
+            let w: Vec<String> = (0..m.targets.len())
+                .map(|i| fmt(m.weights.get(i).copied().unwrap_or(0.0)))
+                .collect();
+            mesh.push_str(&format!(r#","weights":[{}]"#, w.join(",")));
+        }
+    }
+    mesh.push('}');
+
+    // Expressions bind to the mesh node, whose index is only known now: it
+    // follows the bone nodes. The extension value was serialised earlier, so
+    // the `expressions` member is merged into it here.
+    let vrm_json: Option<String> = match (vrm, morphs) {
+        (Some(v), Some(m)) if !m.expressions.is_empty() => {
+            let index_of = |hash: u32| m.targets.iter().position(|&h| h == hash);
+            crate::vrm::expressions_json(m.expressions, mesh_node, index_of)
+                .map(|e| crate::vrm::add_expressions(v, &e))
+        }
+        (v, _) => v.map(str::to_string),
+    };
+    let vrm = vrm_json.as_deref();
+
     let mut json = String::new();
     json.push_str(r#"{"asset":{"version":"2.0","generator":"pshome-vrm"},"#);
     json.push_str(&format!(r#""scene":0,"scenes":[{{"nodes":[{}]}}],"#, scene_root.join(",")));
     json.push_str(&format!(r#""nodes":[{}],"#, nodes.join(",")));
-    json.push_str(&format!(r#""meshes":[{{"primitives":[{}]}}],"#, prims.join(",")));
+    json.push_str(&format!(r#""meshes":[{mesh}],"#));
     if !b.materials.is_empty() {
         json.push_str(&format!(r#""materials":[{}],"#, b.materials.join(",")));
     }
@@ -650,6 +885,52 @@ pub fn build_full(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mdl::{BlendTarget, ComponentType, Stream};
+
+    fn json_of(glb: &[u8]) -> serde_json::Value {
+        let len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        serde_json::from_slice(&glb[20..20 + len]).expect("GLB JSON must parse")
+    }
+
+    /// Two interleaved elements: the first carries both targets, the second only
+    /// one, which is the case the shared target list must pad.
+    fn two_element_model() -> Mdl {
+        let stream = |data: Vec<f32>| Stream {
+            name_hash: attr::POSITION,
+            offset: 0,
+            component: ComponentType::Float32,
+            size: 3,
+            normalized: false,
+            data,
+        };
+        let element = |blend: Vec<BlendTarget>| Element {
+            name_hash: 0,
+            primitive_type: 6,
+            indices: vec![0, 1, 2],
+            num_vertices: 3,
+            vertex_stride: 12,
+            streams: vec![stream(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])],
+            material_hash: 0,
+            flags: 0,
+            explicit_material: None,
+            blend,
+        };
+        Mdl {
+            version: 0x100,
+            skeleton_id: 0,
+            joint_count: 0,
+            elements: vec![
+                element(vec![
+                    BlendTarget { name_hash: 7, deltas: vec![(1, [0.0, 0.1, 0.0])] },
+                    BlendTarget { name_hash: 9, deltas: vec![(2, [0.0, 0.0, -0.2])] },
+                ]),
+                element(vec![BlendTarget { name_hash: 9, deltas: vec![(0, [0.05, 0.0, 0.0])] }]),
+            ],
+            materials: Vec::new(),
+            bound: [0.0; 4],
+            lod: 0,
+        }
+    }
 
     #[test]
     fn float_formatting_is_json_safe() {
@@ -662,5 +943,89 @@ mod tests {
             let back: f32 = s.parse().unwrap_or_else(|_| panic!("{s} not a number"));
             assert!((back - v).abs() <= v.abs() * 1e-6 + 1e-12, "{v} -> {s} -> {back}");
         }
+    }
+
+    #[test]
+    fn no_morphs_keeps_the_plain_primitive_shape() {
+        let m = two_element_model();
+        let j = json_of(&build(&m, None));
+        assert!(j["meshes"][0].get("weights").is_none());
+        for p in j["meshes"][0]["primitives"].as_array().unwrap() {
+            assert!(p.get("targets").is_none(), "{p}");
+        }
+    }
+
+    #[test]
+    fn every_primitive_declares_the_same_targets_even_without_deltas() {
+        let m = two_element_model();
+        let targets = [7u32, 9];
+        let glb = build_full_with(&m, None, None, None, Some(&Morphs::new(&targets)));
+        let j = json_of(&glb);
+        for p in j["meshes"][0]["primitives"].as_array().unwrap() {
+            assert_eq!(p["targets"].as_array().unwrap().len(), 2, "{p}");
+        }
+    }
+
+    #[test]
+    fn a_target_without_deltas_is_a_zero_accessor_with_no_buffer_view() {
+        let m = two_element_model();
+        let targets = [7u32, 9];
+        let j = json_of(&build_full_with(&m, None, None, None, Some(&Morphs::new(&targets))));
+        let second = &j["meshes"][0]["primitives"][1]["targets"][0]["POSITION"];
+        let acc = &j["accessors"][second.as_u64().unwrap() as usize];
+        assert!(acc.get("bufferView").is_none(), "{acc}");
+        assert!(acc.get("sparse").is_none(), "{acc}");
+        assert_eq!(acc["count"], 3);
+        assert_eq!(acc["min"], serde_json::json!([0, 0, 0]));
+    }
+
+    #[test]
+    fn sparse_targets_are_sorted_and_cover_the_deltas() {
+        let m = two_element_model();
+        let targets = [9u32];
+        let j = json_of(&build_full_with(&m, None, None, None, Some(&Morphs::new(&targets))));
+        let prim = &j["meshes"][0]["primitives"][0];
+        let acc = &j["accessors"][prim["targets"][0]["POSITION"].as_u64().unwrap() as usize];
+        let sparse = &acc["sparse"];
+        assert_eq!(sparse["count"], 1);
+        assert_eq!(acc["count"], 3);
+        // Bounds include the implied zero, so a one-way push has a zero extreme.
+        assert_eq!(acc["min"], serde_json::json!([0, 0, -0.2]));
+        assert_eq!(acc["max"], serde_json::json!([0, 0, 0]));
+    }
+
+    #[test]
+    fn mesh_weights_are_one_per_target_and_missing_ones_are_zero() {
+        let m = two_element_model();
+        let targets = [7u32, 9];
+        let weights = [0.25f32];
+        let morphs = Morphs::new(&targets).with_weights(&weights);
+        let j = json_of(&build_full_with(&m, None, None, None, Some(&morphs)));
+        assert_eq!(j["meshes"][0]["weights"], serde_json::json!([0.25, 0]));
+    }
+
+    #[test]
+    fn expressions_bind_the_mesh_node_and_resolved_target_indices() {
+        let m = two_element_model();
+        let targets = [7u32, 9];
+        let expressions = vec![
+            vrm::Expression::new("aa", vec![(9, 1.0)]),
+            vrm::Expression::new("customShape", vec![(7, 0.5), (999, 1.0)]),
+        ];
+        let ext = vrm::extension_json(&crate::rig::FEMALE, &vrm::Meta::default());
+        let morphs = Morphs::new(&targets).with_expressions(&expressions);
+        let glb = build_full_with(&m, None, None, Some(&ext), Some(&morphs));
+        let j = json_of(&glb);
+
+        // Bones are absent here, so the mesh node is index 0.
+        assert_eq!(j["nodes"][0]["mesh"], 0);
+        let e = &j["extensions"]["VRMC_vrm"]["expressions"];
+        assert_eq!(e["preset"]["aa"]["morphTargetBinds"][0]["index"], 1);
+        assert_eq!(e["preset"]["aa"]["morphTargetBinds"][0]["node"], 0);
+        // An unresolvable hash is dropped rather than emitted as index 0.
+        assert_eq!(e["custom"]["customShape"]["morphTargetBinds"].as_array().unwrap().len(), 1);
+        assert_eq!(e["custom"]["customShape"]["morphTargetBinds"][0]["weight"], 0.5);
+        // The rest of the extension survives the merge.
+        assert_eq!(j["extensions"]["VRMC_vrm"]["specVersion"], "1.0");
     }
 }
