@@ -55,9 +55,10 @@ pub struct FaceEval {
 }
 
 /// An expression set is chosen by the body's gender.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sex {
     Male,
+    #[default]
     Female,
 }
 

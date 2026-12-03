@@ -1046,9 +1046,23 @@ and need the full 10-bit XO; the formulas load float constants from `.rodata`
 branch or call leaving the extracted region is the shared epilogue, not an
 error.
 
-Not yet done: applying these weights to the head mesh on export. The weights are
-available per morph hash, and the head's blend targets use the same hashes, so
-the remaining work is glTF morph targets plus VRM expressions.
+Those weights are applied on export with `--face`:
+
+```sh
+pshome-cli outfit HEAD.mdl --skn BODY.skn --head-skn FACE.skn -o out.vrm --face 41=-1
+# face      1 control(s) -> 2 morph weight(s), 2 element(s) changed
+```
+
+The evaluator's weights are keyed by the head's own blend-target hashes, so they
+go through the same morph path body width uses and are baked into the bind pose.
+Verified on the female head: `41=-1` moves 609 vertices in the jaw region
+(y 1.50-1.65 m, below the nose) downward by up to 35 mm and forward by up to
+31 mm, while the rest of the head is untouched.
+
+This bakes the expression into the mesh rather than exporting glTF morph targets
+plus VRM expression binds. A VRM with live expressions still needs per-primitive
+morph targets, which the merged body+head mesh cannot share; baking is what the
+presets need and what was verifiable here.
 
 **What is feasible, in order of value**
 

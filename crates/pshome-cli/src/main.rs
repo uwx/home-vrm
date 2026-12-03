@@ -49,6 +49,9 @@ EXPORT OPTIONS (vrm / outfit):
     --brow <c>        eyebrow colour: a character-creator swatch name or #rrggbb
     --eyes <c>        iris colour: one of the creator's six names or #rrggbb
     --body-width <p>  body width from -100 (thin) to 100 (fat), default 0
+    --face <pairs>    facial controls as CONTROL=VALUE[,CONTROL=VALUE], in the
+                      game's -1..1 units; evaluated and baked into the head's
+                      morphs (try `pshome-cli face female 41=-0.5` to explore)
 
 EXIT:
     0  decoded and validated
@@ -363,7 +366,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" => {
+            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -1211,7 +1214,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" => {
+            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -1916,7 +1919,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" => {
+            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -2036,6 +2039,28 @@ fn assemble_and_export(
         let weights = pshome_format::body::width_weights(look.body_width);
         let n: usize = models.iter_mut().map(|m| pshome_format::body::apply(m, &weights)).sum();
         println!("body      width {:+.0}% applied to {n} element(s)", look.body_width * 100.0);
+    }
+
+    // Facial expressions: evaluate the game's own formulas for the chosen
+    // control values, then bake the resulting morph weights into the mesh. The
+    // weights are keyed by the same hashes the head's blend targets use.
+    if !look.face.is_empty() {
+        let sex = look.face_sex;
+        let mut eval = pshome_format::face_eval::FaceEval::new(sex);
+        for &(k, v) in &look.face {
+            eval.set_scalar(k, v);
+        }
+        eval.evaluate(sex);
+        let weights: Vec<(u32, f32)> = eval.outputs().filter(|(_, w)| *w != 0.0).collect();
+        let n: usize = models
+            .iter_mut()
+            .map(|m| pshome_format::body::apply(m, &weights))
+            .sum();
+        println!(
+            "face      {} control(s) -> {} morph weight(s), {n} element(s) changed",
+            look.face.len(),
+            weights.len()
+        );
     }
 
     // Head accessories live on the head aux rig; rebake them into body space and

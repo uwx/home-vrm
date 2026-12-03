@@ -15,7 +15,7 @@ use pshome_format::{agf, alpha, dds, eyes, face, png, skin};
 
 /// The options that change the avatar's look: skin tone, brow and iris colour,
 /// body width.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Look {
     /// Skin tone, 0 = the original white maps.
     pub skin: usize,
@@ -28,6 +28,11 @@ pub struct Look {
     pub eyes: Option<[f32; 3]>,
     /// Body width, -1 (thinnest) to 1 (fattest); 0 is the authored body.
     pub body_width: f32,
+    /// A character-creator preset, as the game's own facial control values. The
+    /// expressions are evaluated at export and baked into the head's morphs.
+    pub face: Vec<(usize, f32)>,
+    /// The expression set to evaluate `face` against.
+    pub face_sex: pshome_format::face_eval::Sex,
 }
 
 /// `#rrggbb` or `rrggbb`.
@@ -80,6 +85,23 @@ impl Look {
                     .filter(|p: &f32| p.is_finite() && (-100.0..=100.0).contains(p))
                     .ok_or("--body-width expects a percentage from -100 (thin) to 100 (fat)")?;
                 self.body_width = pct / 100.0;
+            }
+            "--face" => {
+                // `CONTROL=VALUE` pairs, comma separated, in the game's -1..1 units.
+                let s = v.ok_or("--face expects CONTROL=VALUE[,CONTROL=VALUE]")?;
+                let mut out = Vec::new();
+                for pair in s.split(',').filter(|p| !p.is_empty()) {
+                    let (k, val) = pair
+                        .split_once('=')
+                        .ok_or_else(|| format!("--face expects CONTROL=VALUE, got {pair:?}"))?;
+                    let k: usize = k.trim().parse().map_err(|_| format!("bad control {k:?}"))?;
+                    let val: f32 = val.trim().parse().map_err(|_| format!("bad value in {pair:?}"))?;
+                    if !(-1.0..=1.0).contains(&val) {
+                        return Err(format!("--face value {val} is outside -1..1"));
+                    }
+                    out.push((k, val));
+                }
+                self.face = out;
             }
             other => return Err(format!("not a look flag: {other}")),
         }
