@@ -82,7 +82,7 @@
         </label>
       </div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Skin tone</span><div class="swatches" id="skin"></div></div>
-      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyebrows</span><div class="swatches" id="brow"></div><input type="color" class="colour" id="browc" value="#403020" title="Custom eyebrow colour"></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyebrows</span><select id="browstyle" title="Eyebrow style"></select><div class="swatches" id="brow"></div><input type="color" class="colour" id="browc" value="#403020" title="Custom eyebrow colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyes</span><div class="swatches" id="eyes"></div><input type="color" class="colour" id="eyesc" value="#5a231b" title="Custom eye colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Body width</span><input type="range" id="width" min="-100" max="100" step="5" value="0" style="flex:1;accent-color:var(--accent)" title="thin ← → fat (double-click to reset)"><span class="meta" id="widthv" style="font-size:12px;color:var(--muted);width:38px;text-align:right">0%</span></div>
       <div class="chips" id="slotchips"></div>
@@ -113,7 +113,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, eyes: null, body_width: 0 };
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, brow_style: null, eyes: null, body_width: 0 };
 
 // --- viewer ---------------------------------------------------------------
 const view = $('#view');
@@ -181,6 +181,8 @@ async function load() {
     renderSkin(cfg.skin_tones || [], cfg.skin_anchors || []);
     renderColours('#brow', '#browc', cfg.brow_palette || [], 'brow', cfg.brow_default);
     renderColours('#eyes', '#eyesc', cfg.eye_presets || [], 'eyes', cfg.eye_default);
+    // The styles this body has; "normal" is the default and is sent as nothing.
+    $('#browstyle').innerHTML = (cfg.brow_styles || []).map(s => `<option value="${s}"${s === cfg.brow_style_default ? ' selected' : ''}>${s}</option>`).join('');
   }
   state.items = m.items.filter(i => i.category === 'clothing' && i.zips && i.zips.length);
   for (const i of state.items) state.byUuid.set(i.uuid, i);
@@ -450,6 +452,7 @@ async function runBuild() {
         pivot: state.pivot,
         skin: state.skin,
         brow: state.brow,
+        brow_style: state.brow_style,
         eyes: state.eyes,
         body_width: state.body_width
       })
@@ -473,6 +476,7 @@ $('#search').addEventListener('input', (e) => { state.query = e.target.value; re
 $('#allg').addEventListener('change', (e) => { state.allGenders = e.target.checked; renderChips(); render(); });
 $('#pivot').addEventListener('change', (e) => { state.pivot = e.target.value; scheduleBuild(0); });
 // `input` updates the label live; `change` (release) is what triggers a rebuild.
+$('#browstyle').addEventListener('change', (e) => { state.brow_style = e.target.value === 'normal' ? null : e.target.value; scheduleBuild(0); });
 $('#width').addEventListener('input', (e) => { $('#widthv').textContent = (e.target.value > 0 ? '+' : '') + e.target.value + '%'; });
 $('#width').addEventListener('change', (e) => { state.body_width = Number(e.target.value); scheduleBuild(0); });
 $('#width').addEventListener('dblclick', (e) => { e.target.value = 0; $('#widthv').textContent = '0%'; state.body_width = 0; scheduleBuild(0); });

@@ -7,7 +7,7 @@
 //! model asks for. So resolve by exact relative path first, then fall back to a
 //! case-insensitive match on the file name across every root.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +21,9 @@ pub struct Look {
     pub skin: usize,
     /// Brow colour, sRGB 0-1. `None` is the default brown.
     pub brow: Option<[f32; 3]>,
+    /// Eyebrow style, as the mask's file part (`thin`, `mono`, `medium`, `thick`,
+    /// `drawn`). `None` is the default, `medium`.
+    pub brow_style: Option<&'static str>,
     /// Apparent iris colour, sRGB 0-255. `None` is the original iris.
     pub eyes: Option<[f32; 3]>,
     /// Body width, -1 (thinnest) to 1 (fattest); 0 is the authored body.
@@ -58,6 +61,12 @@ impl Look {
                     None => parse_hex(s)?.map(|c| c as f32 / 255.0),
                 });
             }
+            "--brow-style" => {
+                let s = v.ok_or("--brow-style expects an eyebrow style name")?;
+                self.brow_style = Some(face::brow_style_part(s).ok_or_else(|| {
+                    format!("unknown eyebrow style {s:?}; the creator has thin, mono, normal, thick, drawn")
+                })?);
+            }
             "--eyes" => {
                 let s = v.ok_or("--eyes expects a colour name or #rrggbb")?;
                 self.eyes = match eyes::PRESETS.iter().find(|p| p.0.eq_ignore_ascii_case(s)) {
@@ -82,11 +91,12 @@ pub struct Index {
     roots: Vec<PathBuf>,
     by_name: RefCell<Option<HashMap<String, PathBuf>>>,
     look: Look,
+    warned_style: Cell<bool>,
 }
 
 impl Index {
     pub fn new(roots: Vec<PathBuf>) -> Self {
-        Self { roots, by_name: RefCell::new(None), look: Look::default() }
+        Self { roots, by_name: RefCell::new(None), look: Look::default(), warned_style: Cell::new(false) }
     }
 
     pub fn with_look(mut self, look: Look) -> Self {
@@ -128,8 +138,26 @@ impl Index {
             eyes::recolour(&mut img.rgba, img.width as usize, img.height as usize, colour);
         }
         if let Some(layer) = face::layer_for(name) {
+            // A style the body does not have (Monobrow on the female, Drawn on the
+            // male) is not an error in the file, only for this body: warn and keep
+            // the default rather than failing the whole build.
+            let male = layer.skin.starts_with("male");
+            let part = match self.look.brow_style {
+                Some(p) if face::brow_style_exists(p, male) => p,
+                Some(p) => {
+                    // The head map is resolved once per material that names it.
+                    if !self.warned_style.replace(true) {
+                        eprintln!(
+                            "warning: this body has no {p:?} eyebrows (it has {:?}); using the default",
+                            face::brow_styles_for(male)
+                        );
+                    }
+                    "medium"
+                }
+                None => "medium",
+            };
             let mask = self
-                .path_for(layer.agf)
+                .path_for(&face::style_agf(layer, part))
                 .and_then(|p| std::fs::read(p).ok())
                 .and_then(|b| agf::parse(&b).ok());
             if let Some(mask) = mask {
@@ -281,5 +309,14 @@ mod tests {
         let mut l = Look::default();
         assert!(l.take("--brow", None).is_err(), "a missing value is an error");
         assert!(l.take("--whatever", Some(&"1".to_string())).is_err());
+    }
+
+    #[test]
+    fn a_brow_style_is_a_name_and_unknown_ones_are_rejected() {
+        assert_eq!(take("--brow-style", "Mono").unwrap().brow_style, Some("mono"));
+        assert_eq!(take("--brow-style", "normal").unwrap().brow_style, Some("medium"));
+        assert_eq!(Look::default().brow_style, None);
+        assert!(take("--brow-style", "bushy").is_err());
+        assert!(take("--brow-style", "").is_err());
     }
 }
