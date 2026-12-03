@@ -164,11 +164,13 @@ fn inspect_face(args: &[String]) -> ExitCode {
 fn inspect_mdl(args: &[String]) -> ExitCode {
     let mut path: Option<PathBuf> = None;
     let mut show_streams = false;
+    let mut show_bounds = false;
     let mut weights_bone: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--streams" => show_streams = true,
+            "--bounds" => show_bounds = true,
             "--weights" => weights_bone = it.next().cloned(),
             "-h" | "--help" => usage(),
             s if s.starts_with('-') => {
@@ -232,6 +234,36 @@ fn inspect_mdl(args: &[String]) -> ExitCode {
                         t.deltas.len(),
                         peak * 1000.0
                     );
+                    // Where the target bites: unnamed morphs are only identifiable
+                    // by the region and direction they move, so print the span of
+                    // the vertices they touch.
+                    if show_bounds {
+                        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                        let mut n = 0;
+                        if let Some(pos) = e
+                            .streams
+                            .iter()
+                            .find(|s| s.name_hash == mdl::attr::POSITION && s.components_per_vertex() == 3)
+                        {
+                            for &(v, _) in &t.deltas {
+                                let v = v as usize;
+                                if v * 3 + 3 > pos.data.len() {
+                                    continue;
+                                }
+                                n += 1;
+                                for k in 0..3 {
+                                    lo[k] = lo[k].min(pos.data[v * 3 + k]);
+                                    hi[k] = hi[k].max(pos.data[v * 3 + k]);
+                                }
+                            }
+                        }
+                        if n > 0 {
+                            println!(
+                                "                 region x[{:+.3},{:+.3}] y[{:+.3},{:+.3}] z[{:+.3},{:+.3}]",
+                                lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]
+                            );
+                        }
+                    }
                 }
             }
         }

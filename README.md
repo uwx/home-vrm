@@ -1079,6 +1079,27 @@ hashed - no directory walk. Walking `USRDIR` would be minutes of I/O over ~300k
 files, and the models already carry full paths. Loose files still win when
 present, so a corpus and a game install can be combined.
 
+### Bone structure (race)
+
+The creator's eight "Bone Structure" types are the race controls 1-8. The
+evaluator drives them, but the head meshes carry **disjoint** sets of race
+blendshapes:
+
+| body | controls with geometry | output morphs |
+|---|---|---|
+| female | 1, 5, 7 | 3 sculpts (6.5 / 10.9 / 13.3 mm peak) |
+| male | 1, 4, 8 | 3 sculpts |
+
+The rest emit nothing at any weight, so selecting them is a no-op rather than an
+error: the head simply has no shape for it. Verified by exporting each and
+measuring vertices moved >2 mm (83 / 190 / 68) and by rendering them: brow
+ridge, eye depth, nose width and jaw differ, which is what "bone structure"
+means.
+
+The mapping from a control to a menu type is **not** established, and the two
+bodies do not share it, so the CLI takes the raw control number (`--face 1=1`)
+rather than a race name. Naming them would be a guess.
+
 ### Live expressions
 
 Exports also carry the head's morphs as real glTF targets, so a VRM viewer can

@@ -124,3 +124,22 @@ use super::*;
         assert!(l.take("--face", Some(&"41".to_string())).is_err());
         assert!(l.take("--face", Some(&"x=1".to_string())).is_err());
     }
+
+    /// Two argument slots can carry the same morph hash (the male set has
+    /// 87C1FC51 at slots 9 and 279); both must agree, or one overwrites the other
+    /// and the exported weight is arbitrary.
+    #[test]
+    fn duplicate_morph_hashes_agree() {
+        use pshome_format::face_eval::{FaceEval, Sex};
+        let mut f = FaceEval::new(Sex::Male);
+        for i in 1..=8 {
+            f.set_scalar(i, 1.0);
+        }
+        f.evaluate(Sex::Male);
+        let mut seen: std::collections::HashMap<u32, f32> = Default::default();
+        for (h, w) in f.outputs() {
+            if let Some(prev) = seen.insert(h, w) {
+                assert!((prev - w).abs() < 1e-6, "hash {h:08X}: {prev} vs {w}");
+            }
+        }
+    }
