@@ -968,7 +968,12 @@ To select a preset in the picker, start the server with
 `--game-dir /path/to/USRDIR`. The dropdown includes presets for the selected
 body; it reports missing clothing instead of silently omitting items.
 
-What a preset selection applies **today** is its clothing and its body width.
+What a preset selection applies **today** is its clothing, its skin tone and its
+body width. The skin control is **inverted** relative to `--skin`: measured
+against the preset portraits, control 2 is the darkest tone and 11 the lightest,
+while `skin.rs` index 0 is the original white maps, so the preset's value is
+mapped to `11 - control`. Verified in the picker: preset 2 (control 5) selects
+swatch 6.
 Control 9 is `BodyFatness` (`0x13cdfc` assigns ID 9 immediately after the name
 comparison), which is the same quantity as `--body-width`, so it drives the
 verified `fatshape`/`thinshape` morphs. Preset 8, for example, is +90%.

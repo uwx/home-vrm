@@ -952,10 +952,21 @@ fn serve(args: &[String]) -> ExitCode {
                 // Control 9 is BodyFatness: the same quantity as --body-width, so
                 // the picker can drive the verified morph path from a preset.
                 let body_width = preset.controls[9].map(|v| (v / 100.0).clamp(-1.0, 1.0));
+                // Control 0 is SkinTone, but its values run the opposite way to
+                // `--skin`: measured against the preset portraits, 2 is the
+                // darkest tone and 11 the lightest, while skin.rs index 0 is the
+                // original white maps. Invert so the picker selects the same
+                // tone the preset actually shows.
+                let skin = preset.controls[0].map(|v| {
+                    let c = v.round() as i32;
+                    (pshome_format::skin::TONES as i32 - 1 - c).clamp(0, pshome_format::skin::TONES as i32 - 1)
+                        as usize
+                });
                 presets.push(serde_json::json!({
                     "number": number,
                     "clothing": preset.clothing,
                     "body_width": body_width,
+                    "skin": skin,
                 }));
             }
         }

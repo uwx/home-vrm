@@ -248,6 +248,7 @@ function renderSkin(colours, anchors) {
     b.style.background = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
     const a = anchors.indexOf(i);
     b.title = `Tone ${i + 1}` + (a >= 0 ? ` — Home's baked ${names[a]} tone` : ' — interpolated');
+    b.dataset.idx = String(i);
     b.setAttribute('aria-pressed', String(i === state.skin));
     b.addEventListener('click', () => {
       if (state.skin === i) return;
@@ -525,6 +526,11 @@ $('#preset').addEventListener('change', (e) => {
   // Body fatness is the one customisation value the exporter reproduces faithfully
   // (control 9 is the same quantity as --body-width). Absent means "not in this
   // format", which keeps the slider where the user left it.
+  // The preset's own skin tone, already mapped into the picker's index order.
+  if (typeof preset.skin === 'number' && preset.skin !== state.skin) {
+    state.skin = preset.skin;
+    for (const s2 of $('#skin').children) s2.setAttribute('aria-pressed', String(Number(s2.dataset.idx) === state.skin));
+  }
   if (typeof preset.body_width === 'number') {
     state.body_width = Math.round(preset.body_width * 100);
     $('#width').value = state.body_width;
