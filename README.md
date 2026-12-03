@@ -1100,6 +1100,13 @@ placeholders.
 Colour and strength follow the creator's sliders (`name=0..1`); tint values are
 approximations for the default eyeliner/eyeshadow colours.
 
+The archive's other twelve 512x512 masks are **not** colour layers and are not
+composited as any: nine paint the whole face flat with a spine ridge, a brow
+ridge and eye/lip creases - the skin-feature and wrinkle controls - and five of
+those sit at a uniform ~0.50 grey with ~0.78 peaks, so they are relief maps.
+Four more are sparse detail maps under 7% coverage. Rendering them in colour is
+what exposed this: they tint the whole head.
+
 ### Bone structure (race)
 
 The creator's eight "Bone Structure" types are the race controls 1-8. The

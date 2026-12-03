@@ -28,7 +28,13 @@ pub struct FaceLayer {
 /// One makeup layer the character creator can enable.
 ///
 /// Named only from where the exported head shows them: each was painted on its
-/// own and rendered. The two thin curves sit under and above the lids, the wide
+/// own and rendered.
+///
+/// The archive's other twelve 512x512 AGFs are **not** colour layers and must
+/// not be composited: nine paint the whole face flat with a spine ridge, a brow
+/// ridge and lip/eye creases, and are the creator's skin-feature and wrinkle
+/// controls; five of those are uniform ~0.50 grey with ~0.78 peaks, i.e. relief
+/// maps rather than coverage. Four more are sparse (under 7%) detail maps. The two thin curves sit under and above the lids, the wide
 /// band across the upper eyes, and `lip_nose_band` covers the nose and mouth.
 /// **No blusher has been identified**: the mask that looked like cheek discs when
 /// flattened lands on the face's midline once mapped, so a cheek layer is still
