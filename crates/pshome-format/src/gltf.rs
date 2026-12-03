@@ -809,8 +809,11 @@ pub fn build_full_with(
     let vrm_json: Option<String> = match (vrm, morphs) {
         (Some(v), Some(m)) if !m.expressions.is_empty() => {
             let index_of = |hash: u32| m.targets.iter().position(|&h| h == hash);
-            crate::vrm::expressions_json(m.expressions, mesh_node, index_of)
-                .map(|e| crate::vrm::add_expressions(v, &e))
+            match crate::vrm::expressions_json(m.expressions, mesh_node, index_of) {
+                Some(e) => Some(crate::vrm::add_expressions(v, &e)),
+                // Nothing resolved: keep the extension, drop only the bindings.
+                None => Some(v.to_string()),
+            }
         }
         (v, _) => v.map(str::to_string),
     };
@@ -1002,6 +1005,15 @@ mod tests {
         let morphs = Morphs::new(&targets).with_weights(&weights);
         let j = json_of(&build_full_with(&m, None, None, None, Some(&morphs)));
         assert_eq!(j["meshes"][0]["weights"], serde_json::json!([0.25, 0]));
+    }
+
+    #[test]
+    fn order_targets_rejects_gaps_and_duplicates() {
+        assert_eq!(order_targets(&[(9, 1), (7, 0)]).unwrap(), vec![7, 9]);
+        assert!(order_targets(&[(7, 0), (9, 2)]).is_err(), "index out of range");
+        assert!(order_targets(&[(7, 0), (9, 0)]).is_err(), "duplicate index");
+        // A gap in the middle is as wrong as an index past the end.
+        assert!(order_targets(&[(7, 0), (9, 2), (8, 2)]).is_err(), "two hashes, one slot");
     }
 
     #[test]

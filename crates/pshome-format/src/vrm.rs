@@ -451,71 +451,71 @@ pub fn expressions_json(
 /// rewrite the extension beyond what this merge is meant to touch.
 fn member_span(body: &str, key: &str) -> Option<(usize, usize)> {
     let b = body.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
+    let mut i = 0usize;
     while i < b.len() {
-        match b[i] {
-            b'"' if depth == 0 => {
-                let start = i;
-                let (mut j, mut esc, mut content) = (i + 1, false, String::new());
-                while j < b.len() {
-                    match b[j] {
-                        _ if esc => {
-                            content.push(b[j] as char);
-                            esc = false;
-                        }
-                        b'\\' => esc = true,
-                        b'"' => break,
-                        c => content.push(c as char),
-                    }
-                    j += 1;
-                }
-                if content == key {
-                    // Skip `:` and any whitespace, then run to the value's end:
-                    // the next top-level comma, or the closing brace.
-                    let mut k = j + 1;
-                    while k < b.len() && b[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
-                    if k < b.len() && b[k] == b':' {
-                        k += 1;
-                    }
-                    let (mut nested, mut in_str, mut esc) = (0isize, false, false);
-                    while k < b.len() {
-                        let c = b[k];
-                        if in_str {
-                            match c {
-                                _ if esc => esc = false,
-                                b'\\' => esc = true,
-                                b'"' => in_str = false,
-                                _ => {}
-                            }
-                        } else {
-                            match c {
-                                b'"' => in_str = true,
-                                b'{' | b'[' => nested += 1,
-                                b'}' | b']' if nested == 0 => break,
-                                b'}' | b']' => nested -= 1,
-                                b',' if nested == 0 => break,
-                                _ => {}
-                            }
-                        }
-                        k += 1;
-                    }
-                    return Some((start, k));
-                }
-                i = j + 1;
-            }
-            b'{' | b'[' => {
-                depth += 1;
-                i += 1;
-            }
-            b'}' | b']' => {
-                depth = depth.saturating_sub(1);
-                i += 1;
-            }
-            _ => i += 1,
+        // At the top level a value can only follow a key, so anything but a
+        // string here is whitespace or a comma.
+        if b[i] != b'"' {
+            i += 1;
+            continue;
         }
+        let start = i;
+        let (mut j, mut esc, mut content) = (i + 1, false, String::new());
+        while j < b.len() {
+            match b[j] {
+                _ if esc => {
+                    content.push(b[j] as char);
+                    esc = false;
+                }
+                b'\\' => esc = true,
+                b'"' => break,
+                c => content.push(c as char),
+            }
+            j += 1;
+        }
+        if j >= b.len() {
+            return None;
+        }
+        let mut k = j + 1;
+        while k < b.len() && b[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k >= b.len() || b[k] != b':' {
+            return None;
+        }
+        k += 1;
+        // Run to the end of the value: the next top-level comma, or the end of
+        // the object body. Braces and brackets nest; strings are skipped.
+        let (mut nested, mut in_str, mut esc) = (0isize, false, false);
+        while k < b.len() {
+            let c = b[k];
+            if in_str {
+                match c {
+                    _ if esc => esc = false,
+                    b'\\' => esc = true,
+                    b'"' => in_str = false,
+                    _ => {}
+                }
+            } else {
+                match c {
+                    b'"' => in_str = true,
+                    b'{' | b'[' => nested += 1,
+                    b'}' | b']' => {
+                        if nested == 0 {
+                            break;
+                        }
+                        nested -= 1;
+                    }
+                    b',' if nested == 0 => break,
+                    _ => {}
+                }
+            }
+            k += 1;
+        }
+        if content == key {
+            return Some((start, k));
+        }
+        i = k;
     }
     None
 }
@@ -774,7 +774,33 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&merged).unwrap();
         assert_eq!(v["specVersion"], "1.0");
         assert_eq!(v["expressions"]["preset"], serde_json::json!({}));
+        // Key order of the untouched members is preserved, not resorted.
+        assert!(merged.starts_with(r#"{"specVersion":"1.0","meta":{"#), "{merged}");
         // A non-JSON value is passed through rather than mangled.
         assert_eq!(add_expressions("not json", "{}"), "not json");
+    }
+
+    #[test]
+    fn add_expressions_replaces_a_member_instead_of_duplicating_it() {
+        // A provisional block is what the exporter passes before it knows the
+        // mesh node; the writer's later merge must not leave two keys.
+        for base in [
+            r#"{"a":1,"expressions":{"preset":{}},"b":2}"#,
+            r#"{"expressions":{"preset":{}},"b":2}"#,
+            r#"{"a":1,"expressions":{"preset":{}}}"#,
+        ] {
+            let merged = add_expressions(base, r#"{"preset":{"aa":{"morphTargetBinds":[]}}}"#);
+            let v: serde_json::Value = serde_json::from_str(&merged).unwrap();
+            assert_eq!(v["expressions"]["preset"]["aa"]["morphTargetBinds"], serde_json::json!([]));
+            assert_eq!(merged.matches(r#""expressions""#).count(), 1, "{merged}");
+            assert!(v.get("a").is_none() || v["a"] == 1, "{merged}");
+            assert!(v.get("b").is_none() || v["b"] == 2, "{merged}");
+        }
+    }
+
+    #[test]
+    fn add_expressions_rejects_non_object_input() {
+        assert_eq!(add_expressions("[1,2]", "{}"), "[1,2]");
+        assert_eq!(add_expressions(r#"{"a":1}"#, "not json"), r#"{"a":1}"#);
     }
 }
