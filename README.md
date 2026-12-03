@@ -1082,7 +1082,8 @@ present, so a corpus and a game install can be combined.
 ### Makeup
 
 `--makeup eyeliner,eyeshadow` paints the character creator's makeup onto the
-head map. The masks live in `COREDATA.BAR`, so this needs `--game-dir`:
+head map, and the picker has the same four layers as swatches (it only shows
+them when `--game-dir` is set, since the masks live in `COREDATA.BAR`):
 
 | layer | mask | coverage | where it lands |
 |---|---|---|---|

@@ -87,6 +87,7 @@
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyebrows</span><select id="browstyle" title="Eyebrow style"></select><div class="swatches" id="brow"></div><input type="color" class="colour" id="browc" value="#403020" title="Custom eyebrow colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyes</span><div class="swatches" id="eyes"></div><input type="color" class="colour" id="eyesc" value="#5a231b" title="Custom eye colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Body width</span><input type="range" id="width" min="-100" max="100" step="5" value="0" style="flex:1;accent-color:var(--accent)" title="thin ← → fat (double-click to reset)"><span class="meta" id="widthv" style="font-size:12px;color:var(--muted);width:38px;text-align:right">0%</span></div>
+      <div class="row" id="makeupro" hidden><span class="meta" style="font-size:12px;color:var(--muted)">Makeup</span><div class="swatches" id="makeup"></div></div>
       <div class="chips" id="slotchips"></div>
     </div>
     <div id="list"></div>
@@ -115,7 +116,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, brow_style: null, eyes: null, body_width: 0, presetClothing: [] };
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, brow_style: null, eyes: null, body_width: 0, presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [] };
 
 // --- viewer ---------------------------------------------------------------
 const view = $('#view');
@@ -185,6 +186,25 @@ async function load() {
     renderColours('#eyes', '#eyesc', cfg.eye_presets || [], 'eyes', cfg.eye_default);
     // The styles this body has; "normal" is the default and is sent as nothing.
     $('#browstyle').innerHTML = (cfg.brow_styles || []).map(s => `<option value="${s}"${s === cfg.brow_style_default ? ' selected' : ''}>${s}</option>`).join('');
+    state.makeupLayers = cfg.makeup || [];
+    if (state.makeupLayers.length && cfg.game_dir) {
+      $('#makeupro').hidden = false;
+      const box = $('#makeup');
+      const colours = { eyeliner: '#1a1010', eyeliner_upper: '#1a1010', eyeshadow: '#6b4a5c', lip_nose_band: '#b86055' };
+      for (const layer of state.makeupLayers) {
+        const b = document.createElement('button');
+        b.className = 'swatch'; b.dataset.name = layer.name; b.title = layer.name;
+        b.style.background = colours[layer.name] || '#888';
+        b.setAttribute('aria-pressed', 'false');
+        b.addEventListener('click', () => {
+          const on = state.makeup[layer.name] ? 0 : 1;
+          if (on) state.makeup[layer.name] = 1; else delete state.makeup[layer.name];
+          b.setAttribute('aria-pressed', String(!!on));
+          scheduleBuild(0);
+        });
+        box.appendChild(b);
+      }
+    }
     state.presetClothing = cfg.preset_clothing || [];
     if (state.presetClothing.length) {
       $('#presetrow').hidden = false;
@@ -466,7 +486,9 @@ async function runBuild() {
         brow: state.brow,
         brow_style: state.brow_style,
         eyes: state.eyes,
-        body_width: state.body_width
+        body_width: state.body_width,
+        makeup: Object.entries(state.makeup).map(([n, v]) => [n, v]),
+        face: state.faceControls || []
       })
     });
     const body = await res.json();

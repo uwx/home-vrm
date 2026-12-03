@@ -974,6 +974,13 @@ fn serve(args: &[String]) -> ExitCode {
         // picker opens on a complete avatar instead of an empty stage.
         "defaults": catalogue::defaults_for(gender).all(),
         "preset_clothing": presets,
+        // Makeup layers this build can paint, and whether their masks are
+        // reachable (they live in COREDATA.BAR, so --game-dir is required).
+        "makeup": pshome_format::face::MAKEUP
+            .iter()
+            .map(|m| serde_json::json!({ "name": m.name }))
+            .collect::<Vec<_>>(),
+        "game_dir": game_dir.as_ref().map(|d| d.display().to_string()),
         // Skin tone swatches for this body, as sRGB. Index 0 is the original maps;
         // `skin_anchors` are the tones that are Home's own baked ones.
         "skin_tones": (0..pshome_format::skin::TONES)
@@ -1075,6 +1082,7 @@ fn serve(args: &[String]) -> ExitCode {
                     head_skn.as_ref(),
                     manifest.as_path(),
                     &out_root,
+                    game_dir.as_ref(),
                 ) {
                     Ok(url) => (
                         200,
@@ -1146,6 +1154,7 @@ fn serve_build(
     head_skn: Option<&PathBuf>,
     manifest: &Path,
     out_root: &Path,
+    game_dir: Option<&PathBuf>,
 ) -> Result<String, String> {
     let items = req
         .get("items")
@@ -1228,6 +1237,42 @@ fn serve_build(
         let n = v.as_f64().ok_or("body_width must be a number")?;
         argv.push("--body-width".into());
         argv.push(n.to_string());
+    }
+    // Facial controls, `[[control, value], ...]` in the game's -1..1 units. Each
+    // pair goes in as one argv element so it cannot become a flag.
+    if let Some(v) = req.get("face").filter(|v| !v.is_null()) {
+        let pairs = v.as_array().ok_or("face must be an array of [control, value]")?;
+        let mut parts: Vec<String> = Vec::new();
+        for p in pairs {
+            let a = p.as_array().ok_or("each face pair must be [control, value]")?;
+            let k = a.first().and_then(|x| x.as_u64()).ok_or("face control must be a number")?;
+            let val = a.get(1).and_then(|x| x.as_f64()).ok_or("face value must be a number")?;
+            parts.push(format!("{k}={val}"));
+        }
+        if !parts.is_empty() {
+            argv.push("--face".into());
+            argv.push(parts.join(","));
+        }
+    }
+    // Makeup layers with strength, `[[name, 0..1], ...]`.
+    if let Some(v) = req.get("makeup").filter(|v| !v.is_null()) {
+        let items = v.as_array().ok_or("makeup must be an array of [layer, strength]")?;
+        let mut parts: Vec<String> = Vec::new();
+        for p in items {
+            let a = p.as_array().ok_or("each makeup entry must be [layer, strength]")?;
+            let name = a.first().and_then(|x| x.as_str()).ok_or("makeup layer must be a string")?;
+            let s = a.get(1).and_then(|x| x.as_f64()).ok_or("makeup strength must be a number")?;
+            parts.push(format!("{name}={s}"));
+        }
+        if !parts.is_empty() {
+            argv.push("--makeup".into());
+            argv.push(parts.join(","));
+        }
+    }
+    // Textures from the user's own install.
+    if let Some(dir) = game_dir {
+        argv.push("--game-dir".into());
+        argv.push(dir.display().to_string());
     }
     println!("build     {} item(s) -> {}", names.len(), dst.display());
     // Run the build as a child of this binary: it keeps the validated CLI path
