@@ -2,14 +2,14 @@
 //!
 //! The character creator offers six eye colours, `Generic01_eye_{bluedark,
 //! bluelight,browndark,brownlight,brownmid,greenmid}_C.dds`, each its own
-//! hand-painted 64x64 texture. Only `browndark` survives in the depot. The other
-//! suit eyes in the corpus (a brown and a blue) are *different artwork*, not one
-//! recoloured: the blue has a brighter lower rim and different shading, so there
-//! is no ground truth to fit a recolour against, unlike the skin tones.
+//! hand-painted 64x64 texture. The depot has only `browndark`; the other five are
+//! in the game install's `COREDATA.BAR` and differ from a recolour of `browndark`
+//! in structure (the hazel iris has several tones, not one hue). Using them needs
+//! a BAR reader, which this tool does not have yet.
 //!
-//! So an iris colour here is a recolour of the one texture we have, and an
-//! approximation. It keeps the iris's own fibre and shading structure and replaces
-//! its mean colour, inside the iris disc only; the sclera, veins and pupil
+//! So an iris colour here is a recolour of the one texture the depot gives us, and
+//! an approximation. It keeps the iris's own fibre and shading structure and
+//! replaces its mean colour, inside the iris disc only; the sclera, veins and pupil
 //! darkness are untouched. `browndark` is the identity, so the default is the
 //! game's own texture.
 //!
@@ -33,8 +33,9 @@ const PUPIL_RADIUS: f32 = 4.8 / 64.0;
 const EDGE: f32 = 0.8 / 64.0;
 
 /// The creator's six eye colours as apparent colours, sRGB 0-255. `None` is the
-/// original texture. Except for `browndark`, these are chosen to look like their
-/// names; the game's own values are not recoverable.
+/// original texture. Except for `browndark`, these are guesses from the names, and
+/// they are poor ones: the game's real textures (in `COREDATA.BAR`, not the depot)
+/// show `brownlight` is a multi-tone hazel and `bluelight` a grey-blue.
 pub const PRESETS: &[(&str, Option<[u8; 3]>)] = &[
     ("browndark", None),
     ("brownmid", Some([130, 80, 40])),
