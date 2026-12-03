@@ -412,6 +412,7 @@ mod head_attach_tests {
             material_hash: 0,
             flags: 0,
             explicit_material: None,
+            blend: Vec::new(),
         };
         Mdl {
             version: 0x103,
@@ -617,6 +618,7 @@ mod tests {
             material_hash: instance_hash,
             flags: 0,
             explicit_material: None,
+            blend: Vec::new(),
         }
     }
 

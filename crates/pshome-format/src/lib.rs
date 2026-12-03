@@ -7,6 +7,7 @@
 pub mod alpha;
 pub mod agf;
 pub mod builtin;
+pub mod body;
 pub mod catalogue;
 pub mod dds;
 pub mod depot;

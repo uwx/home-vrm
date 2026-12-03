@@ -82,6 +82,39 @@ pub fn layer_for(texture: &str) -> Option<&'static FaceLayer> {
     LAYERS.iter().find(|l| l.skin.eq_ignore_ascii_case(&name))
 }
 
+/// The character creator's eyebrow styles: the name used on the command line, the
+/// part of the mask file name, and which bodies have it. The menus list Thin,
+/// Monobrow, Normal and Thick for the male and Thin, Drawn, Normal and Thick for
+/// the female; "Normal" is the `medium` mask.
+pub const BROW_STYLES: &[(&str, &str, bool, bool)] = &[
+    //  name      file part  male   female
+    ("thin", "thin", true, true),
+    ("mono", "mono", true, false),
+    ("normal", "medium", true, true),
+    ("thick", "thick", true, true),
+    ("drawn", "drawn", false, true),
+];
+
+/// The file part for a style name, if it exists at all.
+pub fn brow_style_part(name: &str) -> Option<&'static str> {
+    BROW_STYLES.iter().find(|s| s.0.eq_ignore_ascii_case(name)).map(|s| s.1)
+}
+
+/// Whether a style (by its file part) exists for this body.
+pub fn brow_style_exists(part: &str, male: bool) -> bool {
+    BROW_STYLES.iter().any(|s| s.1 == part && if male { s.2 } else { s.3 })
+}
+
+/// Style names available to a body, in menu order.
+pub fn brow_styles_for(male: bool) -> Vec<&'static str> {
+    BROW_STYLES.iter().filter(|s| if male { s.2 } else { s.3 }).map(|s| s.0).collect()
+}
+
+/// The mask file for `layer` in style `part` (the default layer is `medium`).
+pub fn style_agf(layer: &FaceLayer, part: &str) -> String {
+    layer.agf.replace("_medium_", &format!("_{part}_"))
+}
+
 /// Blend `colour` over an RGBA8 image wherever `mask` has coverage. The mask is
 /// sampled nearest-neighbour, so it may be a different size from the image.
 pub fn composite(rgba: &mut [u8], width: usize, height: usize, mask: &Agf, colour: [f32; 3], opacity: f32) {
@@ -203,5 +236,20 @@ mod tests {
             }
         }
         assert_eq!(brow_swatch(usize::MAX), brow_swatch(14), "an index past the end clamps");
+    }
+
+    #[test]
+    fn styles_swap_the_mask_and_only_exist_for_their_body() {
+        let m = layer_for("male01_skin_head_white_c.dds").unwrap();
+        let f = layer_for("female01_skin_head_white_c.dds").unwrap();
+        assert_eq!(style_agf(m, brow_style_part("mono").unwrap()), "male01_eyebrows_mono_lod1.agf");
+        assert_eq!(style_agf(f, brow_style_part("DRAWN").unwrap()), "female01_eyebrows_drawn_lod1.agf");
+        // "normal" is the default `medium` mask, so it changes nothing.
+        assert_eq!(style_agf(m, brow_style_part("normal").unwrap()), m.agf);
+        assert!(brow_style_exists("mono", true) && !brow_style_exists("mono", false));
+        assert!(brow_style_exists("drawn", false) && !brow_style_exists("drawn", true));
+        assert_eq!(brow_styles_for(true), ["thin", "mono", "normal", "thick"]);
+        assert_eq!(brow_styles_for(false), ["thin", "normal", "thick", "drawn"]);
+        assert_eq!(brow_style_part("nonsense"), None);
     }
 }

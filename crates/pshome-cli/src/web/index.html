@@ -84,6 +84,7 @@
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Skin tone</span><div class="swatches" id="skin"></div></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyebrows</span><div class="swatches" id="brow"></div><input type="color" class="colour" id="browc" value="#403020" title="Custom eyebrow colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyes</span><div class="swatches" id="eyes"></div><input type="color" class="colour" id="eyesc" value="#5a231b" title="Custom eye colour"></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Body width</span><input type="range" id="width" min="-100" max="100" step="5" value="0" style="flex:1;accent-color:var(--accent)" title="thin ← → fat (double-click to reset)"><span class="meta" id="widthv" style="font-size:12px;color:var(--muted);width:38px;text-align:right">0%</span></div>
       <div class="chips" id="slotchips"></div>
     </div>
     <div id="list"></div>
@@ -112,7 +113,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, eyes: null };
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, eyes: null, body_width: 0 };
 
 // --- viewer ---------------------------------------------------------------
 const view = $('#view');
@@ -449,7 +450,8 @@ async function runBuild() {
         pivot: state.pivot,
         skin: state.skin,
         brow: state.brow,
-        eyes: state.eyes
+        eyes: state.eyes,
+        body_width: state.body_width
       })
     });
     const body = await res.json();
@@ -470,6 +472,10 @@ async function runBuild() {
 $('#search').addEventListener('input', (e) => { state.query = e.target.value; render(); });
 $('#allg').addEventListener('change', (e) => { state.allGenders = e.target.checked; renderChips(); render(); });
 $('#pivot').addEventListener('change', (e) => { state.pivot = e.target.value; scheduleBuild(0); });
+// `input` updates the label live; `change` (release) is what triggers a rebuild.
+$('#width').addEventListener('input', (e) => { $('#widthv').textContent = (e.target.value > 0 ? '+' : '') + e.target.value + '%'; });
+$('#width').addEventListener('change', (e) => { state.body_width = Number(e.target.value); scheduleBuild(0); });
+$('#width').addEventListener('dblclick', (e) => { e.target.value = 0; $('#widthv').textContent = '0%'; state.body_width = 0; scheduleBuild(0); });
 $('#clear').onclick = () => { state.selected = []; render(); renderSelected(); clearPreview(); };
 $('#build').onclick = () => runBuild();
 

@@ -548,6 +548,7 @@ mod rebake_tests {
             material_hash: 0,
             flags: 0,
             explicit_material: None,
+            blend: Vec::new(),
         }
     }
 

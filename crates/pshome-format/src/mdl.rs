@@ -108,6 +108,45 @@ impl Stream {
     }
 }
 
+/// Blend targets known by name.
+///
+/// The hash is [`crate::object::name_hash`] of the lower-case name. Names were
+/// recovered by hashing candidates against the head and body models; only a
+/// match is listed. `fatshape`/`thinshape` are also named in the executable. The
+/// head carries 55 distinct targets, so most are still anonymous (see README).
+pub mod blend {
+    use crate::object::name_hash;
+
+    pub const KNOWN: &[&str] = &[
+        "fatshape",
+        "thinshape",
+        "jawopen",
+        "jawout",
+        "jawin",
+        "jawleft",
+        "jawright",
+        "blink_l",
+        "blink_r",
+        "lipsdepth_l",
+        "lipsdepth_r",
+        "lipsfullness_up",
+        "lipsfullness_down",
+    ];
+
+    /// Body width: every clothing and skin piece carries these two.
+    pub fn fatshape() -> u32 {
+        name_hash("fatshape")
+    }
+    pub fn thinshape() -> u32 {
+        name_hash("thinshape")
+    }
+
+    /// The name of a target, if it is one we have identified.
+    pub fn name_of(hash: u32) -> Option<&'static str> {
+        KNOWN.iter().copied().find(|n| name_hash(n) == hash)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Element {
     pub name_hash: u32,
@@ -122,6 +161,18 @@ pub struct Element {
     /// directly, instead of resolving `material_hash` against a material list
     /// that now spans multiple sources.
     pub explicit_material: Option<usize>,
+    /// Morph targets, in blend-index order. Empty for most models: the body pieces
+    /// carry `fatshape`/`thinshape`, the head its expressions and face types.
+    pub blend: Vec<BlendTarget>,
+}
+
+/// A sparse vertex morph: position deltas, in metres, for some of the element's
+/// vertices, identified by [`crate::object::name_hash`] of the target's name.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct BlendTarget {
+    pub name_hash: u32,
+    /// `(vertex index, delta)`.
+    pub deltas: Vec<(u32, [f32; 3])>,
 }
 
 impl Element {
@@ -448,9 +499,9 @@ fn parse_element(c: &mut Cursor<'_>) -> Result<Element, MdlError> {
     let _ = b3.u32()?;
     let material_hash = b3.u32()?;
 
-    let _ = c.i32()?;
-    let _ = c.off()?;
-    let _ = c.off()?;
+    let blend_count = c.i32()?;
+    let blend_targets_at = c.off()?;
+    let blend_shape_at = c.off()?;
     let flags = c.u32()?;
     let _ = c.off()?;
     let _end_lod = c.i16()?;
@@ -458,6 +509,10 @@ fn parse_element(c: &mut Cursor<'_>) -> Result<Element, MdlError> {
     let _ = c.off()?;
     let _ = c.u32()?;
     let _ = c.off()?;
+
+    // Lenient: a malformed morph block must not cost the model its geometry. The
+    // real-file tests assert the face and clothing morphs decode.
+    let blend = parse_blend(c.d, blend_count, blend_targets_at, blend_shape_at).unwrap_or_default();
 
     Ok(Element {
         name_hash,
@@ -469,7 +524,74 @@ fn parse_element(c: &mut Cursor<'_>) -> Result<Element, MdlError> {
         material_hash,
         flags,
         explicit_material: None,
+        blend,
     })
+}
+
+/// Decode an element's blend shapes: a `(name hash, index)` table, and a block of
+/// one sparse position-delta stream per target.
+///
+/// ```text
+/// targets   count x { u32 name hash, u32 index }
+/// shape     u32 stream count, offset, u32 position-stream hash
+/// streams   count x { u32 elements, f32 scale, offset to elements }
+/// elements  8 bytes each: u16 vertex, then 3 x i16 delta, i.e. i16/32767*scale
+/// ```
+///
+/// Offsets are relative to their own field, as everywhere in the format. The
+/// reference loader reads these fields and throws them away, which is why this was
+/// never noticed: every face expression and every body-shape change lives here.
+/// Returned in blend-index order.
+fn parse_blend(d: &[u8], count: i32, targets_at: usize, shape_at: usize) -> Result<Vec<BlendTarget>, MdlError> {
+    if count <= 0 {
+        return Ok(Vec::new());
+    }
+    if count > 4096 {
+        return Err(MdlError::Bad(format!("{count} blend targets")));
+    }
+    let mut tc = Cursor::new(d, targets_at);
+    let mut table = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let hash = tc.u32()?;
+        let index = tc.u32()? as usize;
+        table.push((hash, index));
+    }
+
+    let mut sc = Cursor::new(d, shape_at);
+    let streams = sc.u32()? as usize;
+    let records_at = sc.off()?;
+    if sc.u32()? != attr::POSITION {
+        // Only position morphs are modelled.
+        return Ok(Vec::new());
+    }
+    let mut rc = Cursor::new(d, records_at);
+    let mut records = Vec::with_capacity(streams.min(4096));
+    for _ in 0..streams {
+        let n = rc.u32()? as usize;
+        let scale = rc.f32()?;
+        let at = rc.off()?;
+        records.push((n, scale, at));
+    }
+
+    let mut out: Vec<(usize, BlendTarget)> = Vec::with_capacity(table.len());
+    for (hash, index) in table {
+        let &(n, scale, at) = records
+            .get(index)
+            .ok_or_else(|| MdlError::Bad(format!("blend index {index} of {streams}")))?;
+        let end = at.checked_add(n.checked_mul(8).ok_or(MdlError::TooShort)?).ok_or(MdlError::TooShort)?;
+        let bytes = d
+            .get(at..end)
+            .ok_or(MdlError::OutOfRange { at, need: n * 8, len: d.len() })?;
+        let mut deltas = Vec::with_capacity(n);
+        for el in bytes.chunks_exact(8) {
+            let vertex = u16::from_be_bytes([el[0], el[1]]) as u32;
+            let s = |i: usize| i16::from_be_bytes([el[i], el[i + 1]]) as f32 / 32767.0 * scale;
+            deltas.push((vertex, [s(2), s(4), s(6)]));
+        }
+        out.push((index, BlendTarget { name_hash: hash, deltas }));
+    }
+    out.sort_by_key(|(i, _)| *i);
+    Ok(out.into_iter().map(|(_, t)| t).collect())
 }
 
 fn parse_material(c: &mut Cursor<'_>) -> Result<Material, MdlError> {
@@ -650,5 +772,86 @@ mod tests {
     #[test]
     fn rejects_short_input() {
         assert!(matches!(parse(&[0u8; 4]), Err(MdlError::TooShort)));
+    }
+
+    /// A hand-built blend block: two streams, referenced out of order by a
+    /// two-entry table, with every offset relative to its own field.
+    fn blend_fixture() -> Vec<u8> {
+        let mut b: Vec<u8> = Vec::new();
+        let mut u32be = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_be_bytes());
+        // 0: targets table. hash 0xB is stream 0, hash 0xA is stream 1.
+        for v in [0xB, 0, 0xA, 1] {
+            u32be(&mut b, v);
+        }
+        // 16: shape = { streams: 2, offset to records, position hash }.
+        u32be(&mut b, 2);
+        u32be(&mut b, 28 - 20); // field at 20, records at 28
+        u32be(&mut b, attr::POSITION);
+        // 28: records, 12 bytes each. Data starts at 52.
+        u32be(&mut b, 1); // stream 0: one element
+        u32be(&mut b, 0.5f32.to_bits());
+        u32be(&mut b, 52 - 36); // field at 36
+        u32be(&mut b, 2); // stream 1: two elements, after stream 0's 8 bytes
+        u32be(&mut b, 2.0f32.to_bits());
+        u32be(&mut b, 60 - 48); // field at 48
+        assert_eq!(b.len(), 52);
+        // 52: stream 0: vertex 3, delta (max, 0, -max) * 0.5
+        b.extend_from_slice(&3u16.to_be_bytes());
+        for v in [32767i16, 0, -32767] {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        // 60: stream 1: vertices 7 and 9
+        for (vert, d) in [(7u16, [16384i16, 0, 0]), (9, [0, -32767, 0])] {
+            b.extend_from_slice(&vert.to_be_bytes());
+            for v in d {
+                b.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn blend_targets_decode_in_index_order_with_scaled_deltas() {
+        let b = blend_fixture();
+        let t = parse_blend(&b, 2, 0, 16).unwrap();
+        assert_eq!(t.len(), 2);
+        // Stream order, not table order: 0 is hash 0xB, 1 is hash 0xA.
+        assert_eq!((t[0].name_hash, t[1].name_hash), (0xB, 0xA));
+        assert_eq!(t[0].deltas, vec![(3, [0.5, 0.0, -0.5])]);
+        assert_eq!(t[1].deltas.len(), 2);
+        assert_eq!(t[1].deltas[0].0, 7);
+        assert!((t[1].deltas[0].1[0] - 2.0 * 16384.0 / 32767.0).abs() < 1e-6);
+        assert!((t[1].deltas[1].1[1] + 2.0).abs() < 1e-6, "full-scale negative is -scale");
+    }
+
+    #[test]
+    fn no_targets_and_non_position_blocks_are_empty_not_errors() {
+        let b = blend_fixture();
+        assert_eq!(parse_blend(&b, 0, 0, 16).unwrap(), vec![]);
+        let mut other = b.clone();
+        other[24..28].copy_from_slice(&0x1234_5678u32.to_be_bytes()); // not POSITION
+        assert_eq!(parse_blend(&other, 2, 0, 16).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn a_truncated_or_out_of_range_blend_block_is_an_error() {
+        let b = blend_fixture();
+        // Cut inside stream 1's data.
+        assert!(parse_blend(&b[..b.len() - 3], 2, 0, 16).is_err());
+        // A table entry that points past the streams.
+        let mut bad = b.clone();
+        bad[12..16].copy_from_slice(&5u32.to_be_bytes());
+        assert!(parse_blend(&bad, 2, 0, 16).is_err());
+        assert!(parse_blend(&b, 5000, 0, 16).is_err(), "an absurd count is refused");
+    }
+
+    #[test]
+    fn the_known_names_hash_to_what_the_models_contain() {
+        // Values seen in the head and clothing models.
+        assert_eq!(blend::fatshape(), 0x2A39_89E9);
+        assert_eq!(blend::thinshape(), 0x8075_AD5F);
+        assert_eq!(blend::name_of(0x403B_8FB2), Some("jawopen"));
+        assert_eq!(blend::name_of(0x73F2_6F49), Some("blink_l"));
+        assert_eq!(blend::name_of(0xDEAD_BEEF), None);
     }
 }

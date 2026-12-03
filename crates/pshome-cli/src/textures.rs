@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use pshome_format::{agf, alpha, dds, eyes, face, png, skin};
 
-/// The options that change textures: skin tone, brow colour, iris colour.
+/// The options that change the avatar's look: skin tone, brow and iris colour,
+/// body width.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
     /// Skin tone, 0 = the original white maps.
@@ -22,6 +23,8 @@ pub struct Look {
     pub brow: Option<[f32; 3]>,
     /// Apparent iris colour, sRGB 0-255. `None` is the original iris.
     pub eyes: Option<[f32; 3]>,
+    /// Body width, -1 (thinnest) to 1 (fattest); 0 is the authored body.
+    pub body_width: f32,
 }
 
 /// `#rrggbb` or `rrggbb`.
@@ -61,6 +64,13 @@ impl Look {
                     Some(p) => p.1.map(|c| c.map(f32::from)),
                     None => Some(parse_hex(s)?.map(f32::from)),
                 };
+            }
+            "--body-width" => {
+                let pct: f32 = v
+                    .and_then(|s| s.parse().ok())
+                    .filter(|p: &f32| p.is_finite() && (-100.0..=100.0).contains(p))
+                    .ok_or("--body-width expects a percentage from -100 (thin) to 100 (fat)")?;
+                self.body_width = pct / 100.0;
             }
             other => return Err(format!("not a look flag: {other}")),
         }

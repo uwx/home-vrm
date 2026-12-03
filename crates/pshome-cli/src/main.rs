@@ -44,6 +44,9 @@ EXPORT OPTIONS (vrm / outfit):
                       upperarm: skeleton correct, deltoid folds
                       shoulder: mesh smooth, arms ~11 cm too high
     --skin <n>        skin tone 0..11 (default 0, the original maps); see README
+    --brow <c>        eyebrow colour: a character-creator swatch name or #rrggbb
+    --eyes <c>        iris colour: one of the creator's six names or #rrggbb
+    --body-width <p>  body width from -100 (thin) to 100 (fat), default 0
 
 EXIT:
     0  decoded and validated
@@ -111,6 +114,22 @@ fn inspect_mdl(args: &[String]) -> ExitCode {
             "  el{i}  0x{:08X} prim={} verts={} stride={} idx={} mat=0x{:08X}",
             e.name_hash, e.primitive_type, e.num_vertices, e.vertex_stride, e.indices.len(), e.material_hash
         );
+        if !e.blend.is_empty() {
+            let named = e.blend.iter().filter(|t| mdl::blend::name_of(t.name_hash).is_some()).count();
+            println!("        blend   {} target(s), {named} named", e.blend.len());
+            if show_streams {
+                for (k, t) in e.blend.iter().enumerate() {
+                    let peak = t.deltas.iter().flat_map(|(_, d)| d.iter()).fold(0f32, |a, v| a.max(v.abs()));
+                    println!(
+                        "        target {k:2} 0x{:08X} {:<18} {:4} vertices, peak {:.1} mm",
+                        t.name_hash,
+                        mdl::blend::name_of(t.name_hash).unwrap_or("?"),
+                        t.deltas.len(),
+                        peak * 1000.0
+                    );
+                }
+            }
+        }
         if show_streams {
             for s in &e.streams {
                 let c = s.components_per_vertex();
@@ -243,7 +262,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--eyes" => {
+            "--skin" | "--brow" | "--eyes" | "--body-width" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -973,6 +992,13 @@ fn serve_build(
             argv.push(s.to_string());
         }
     }
+    // Body width, a percentage from -100 (thin) to 100 (fat); the build's parser
+    // enforces the range.
+    if let Some(v) = req.get("body_width").filter(|v| !v.is_null()) {
+        let n = v.as_f64().ok_or("body_width must be a number")?;
+        argv.push("--body-width".into());
+        argv.push(n.to_string());
+    }
     println!("build     {} item(s) -> {}", names.len(), dst.display());
     // Run the build as a child of this binary: it keeps the validated CLI path
     // verbatim, and lets the real error reach the browser instead of a generic
@@ -1040,7 +1066,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--eyes" => {
+            "--skin" | "--brow" | "--eyes" | "--body-width" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -1745,7 +1771,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--eyes" => {
+            "--skin" | "--brow" | "--eyes" | "--body-width" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -1858,6 +1884,15 @@ fn assemble_and_export(
     pivot: tpose::Pivot,
     look: textures::Look,
 ) -> ExitCode {
+    // Body width is baked into the bind pose, so it goes first: before the head is
+    // rebaked into body space and before the T-pose rebake reads any position.
+    let mut models = models;
+    if look.body_width != 0.0 {
+        let weights = pshome_format::body::width_weights(look.body_width);
+        let n: usize = models.iter_mut().map(|m| pshome_format::body::apply(m, &weights)).sum();
+        println!("body      width {:+.0}% applied to {n} element(s)", look.body_width * 100.0);
+    }
+
     // Head accessories live on the head aux rig; rebake them into body space and
     // bind them to Head before merging.
     let (head_models, body_models): (Vec<_>, Vec<_>) =
