@@ -194,6 +194,39 @@ few decal-like items (a tattoo mesh at 100% alpha, a hat texture named
 `…_C_A.DDS`); those follow the game's own opaque state until there is evidence
 that the game blended them.
 
+### Textures come from OBJECT.XML, not the MDL
+
+An MDL's texture names are only the authoring defaults. What the game loaded is
+in the item's `OBJECT.XML`: each model lists its materials, each material its
+maps, and a map with `format: resource` names a resource that `RESOURCES.XML`
+resolves to a file. The Home T-Shirt's MDL asks for
+`male01_torso_tshirt_fro_c.dds`, which exists nowhere; its object declares the
+colour map as `Male01_Torso_tshirt_orange_C.dds`, which sits in the archive. A
+model is shared by many colour variants of an item, each with its own object, so
+ignoring the object left every variant untextured. They rendered as the plain
+white tee.
+
+Measured on 832 clothing objects: of 313 materials that declare a colour map, 70
+(22%) named in the MDL a file that is absent from the archive while the declared
+one is present. In none of them was the declared file absent too, so these were
+never missing assets.
+
+`object.rs` reads both files and replaces the MDL's names (only `resource` maps;
+`generated` ones are the game's runtime face and body skin, handled by `shared`).
+Pairing an XML material with an MDL material is exact, not positional: an MDL
+material's instance hash is `~CRC32(shadingGroup)` (`bodySG` is `0x8629F9BE`,
+`hairSG` `0x66BD5385`; checked on 15 groups), and the same function gives the
+texture semantics (`colourMap` is `0x64C24DD8`). Position cannot work: 7 of 49
+models list their materials in a different order in the two files. Where the XML
+names no shading group, the material's `type` pairs it with a remaining MDL
+material of that class.
+
+This runs in `build`, which has the item's XML. `vrm` and `outfit` take bare MDL
+files and keep the MDL's names.
+
+Effect on the default avatars: missing textures went from 1 (male) and 3 (female)
+to 0. The default shoes are navy and the ponytail has its pink band.
+
 ## Outfit assembly
 
 `pshome-cli outfit a.mdl b.mdl ... --skn rig.skn -o out.vrm` merges several
@@ -799,9 +832,9 @@ reproduced.
 
 - **Face shape.** It is driven by a control rig (`atg_fa_ctrl_*`: ethnicity
   blends, jaw, brows, nose…), not by the mesh. The default is the raw mesh.
-- **Item colours.** Some item textures are also variants (`…_tshirt_fro_c`,
-  `…_ponytight_gripband_c`); those still report as missing, and hair renders grey
-  because its tint is `HairStyleColour`.
+- **Hair colour.** Hair renders grey because its tint is the game's
+  `HairStyleColour`, which is generated at runtime. (Item colour *variants*, such
+  as the Home T-Shirt, are not missing: see "Textures come from OBJECT.XML".)
 
 The head is bound to the body skeleton through the engine's own bone mapping (the
 head rig's `mapping_bones`: `Spine3`, `Neck`, `Neck1`, `Head`, shoulders), so the

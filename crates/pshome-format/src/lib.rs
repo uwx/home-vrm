@@ -14,6 +14,7 @@ pub mod face;
 pub mod gltf;
 pub mod material;
 pub mod mdl;
+pub mod object;
 pub mod outfit;
 pub mod png;
 pub mod pose;

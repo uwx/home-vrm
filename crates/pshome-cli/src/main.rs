@@ -8,7 +8,7 @@ mod textures;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use pshome_format::{builtin, catalogue, dds, depot, gltf, mdl, outfit, png, tpose, vrm};
+use pshome_format::{builtin, catalogue, dds, depot, gltf, mdl, object, outfit, png, tpose, vrm};
 use pshome_format::pose::Pose;
 use pshome_format::rig::{Gender, Rig, BODY_IDS};
 use pshome_format::skn;
@@ -1130,11 +1130,17 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                 }
             };
             match mdl::parse(&bytes) {
-                Ok(m) => {
+                Ok(mut m) => {
+                    let from_xml = apply_object_textures(&obj, p, &mut m);
                     println!(
-                        "  model   {} ({} verts)",
+                        "  model   {} ({} verts{})",
                         p.file_name().and_then(|s| s.to_str()).unwrap_or("?"),
-                        m.elements.iter().map(|e| e.num_vertices as u64).sum::<u64>()
+                        m.elements.iter().map(|e| e.num_vertices as u64).sum::<u64>(),
+                        if from_xml > 0 {
+                            format!(", {from_xml} texture(s) from OBJECT.XML")
+                        } else {
+                            String::new()
+                        }
                     );
                     models.push(m);
                 }
@@ -1308,6 +1314,31 @@ fn resolve_resource(obj: &Path, rel: &str) -> Option<PathBuf> {
     })
     .into_iter()
     .next()
+}
+
+/// Replace a model's default texture names with the ones its item's `OBJECT.XML`
+/// declares (see `object`), returning how many changed. An item whose XML cannot be
+/// read or parsed keeps the MDL's names, which is what every build did before.
+fn apply_object_textures(obj: &Path, mdl_path: &Path, m: &mut mdl::Mdl) -> usize {
+    let read = |n: &str| std::fs::read_to_string(obj.join(n)).ok();
+    let (Some(obj_xml), Some(res_xml)) = (read("OBJECT.XML"), read("RESOURCES.XML")) else {
+        return 0;
+    };
+    let (declared, res) = match (object::models(&obj_xml), object::resources(&res_xml)) {
+        (Ok(d), Ok(r)) => (d, r),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("warning: {}: {e}", obj.display());
+            return 0;
+        }
+    };
+    let stem = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_ascii_lowercase();
+    let this = stem(&mdl_path.to_string_lossy());
+    // The declaration whose LOD1 resource is this file, or the only one there is.
+    let pick = declared
+        .iter()
+        .find(|d| d.lod1.as_ref().and_then(|l| res.get(l)).map(|f| stem(f) == this).unwrap_or(false))
+        .or(if declared.len() == 1 { declared.first() } else { None });
+    pick.map(|d| object::apply_textures(m, d, &res)).unwrap_or(0)
 }
 
 /// Models declared by an item's `OBJECT.XML`, not merely every `.MDL` in the
