@@ -106,3 +106,21 @@ use super::*;
         assert!(err.contains("scene_minigame"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// `--face` carries the creator's control values straight into the Look.
+    #[test]
+    fn face_flag_parses_control_pairs() {
+        let mut l = textures::Look::default();
+        l.take("--face", Some(&"41=-0.5,1=-1".to_string())).unwrap();
+        assert_eq!(l.face, vec![(41, -0.5), (1, -1.0)]);
+    }
+
+    /// Expressions are two-sided and the usable range is -1..1, so anything
+    /// outside it is a typo rather than a clamp the game would have applied.
+    #[test]
+    fn face_flag_rejects_out_of_range_and_malformed() {
+        let mut l = textures::Look::default();
+        assert!(l.take("--face", Some(&"41=-2".to_string())).is_err());
+        assert!(l.take("--face", Some(&"41".to_string())).is_err());
+        assert!(l.take("--face", Some(&"x=1".to_string())).is_err());
+    }

@@ -18,7 +18,7 @@
 //! so merging them into the body skin would silently deform the wrong bones.
 //! `merge` refuses instead.
 
-use crate::mdl::{attr, Element, Mdl};
+use crate::mdl::{attr, BlendTarget, Element, Mdl};
 use crate::pose::{
     mat4_inverse_affine, mat4_mul, mat4_transform_dir, mat4_transform_point, Pose,
 };
@@ -70,6 +70,11 @@ pub fn merge(models: &[Mdl], rig: &Rig) -> Result<Mdl, String> {
         }
     }
 
+    // The merged model is what the GLB writer sees, so it must already present a
+    // single target list: glTF requires every primitive of one mesh to declare
+    // the same morph targets, and the body's `fatshape`/`thinshape` are two of
+    // the head's 55.
+    share_blend_targets(&mut out);
     Ok(out)
 }
 
@@ -113,6 +118,13 @@ type Mat4 = [[f32; 4]; 4];
 /// are remapped onto the body bones, so the neck keeps deforming with the head
 /// and the export stays on one skin. Head bones with no body counterpart follow
 /// their nearest mapped ancestor.
+///
+/// Morph deltas are baked by the same per-vertex blend, as directions: the base
+/// position already carries the per-bone translation, so applying it to the delta
+/// too would double it. Vertex indices need no remapping — the bake rewrites
+/// streams in place and never reorders vertices — but each element is then given
+/// one shared target list (see [`share_blend_targets`]), since glTF addresses
+/// morph targets by index across a whole mesh.
 pub fn attach_head(
     items: &[Mdl],
     head_sk: &Skeleton,
@@ -175,7 +187,73 @@ pub fn attach_head(
             out.elements.push(e);
         }
     }
+    share_blend_targets(&mut out);
     Ok(out)
+}
+
+/// Give every element the same morph-target list, in the same order.
+///
+/// glTF requires every primitive of one mesh to declare the same target count,
+/// and a target's meaning is its index — so merging cannot simply concatenate
+/// the elements' own lists. The union of hashes is built in first-seen order
+/// across the model's elements, which is the head's own blend-index order for
+/// the first element that carries each target, and every element is then given
+/// that list: a target it did not have becomes an empty delta list. An element
+/// with no targets of its own therefore reports zero movement for them, which is
+/// exactly what padding it costs.
+///
+/// A model with no targets at all is left untouched, so exports without morphs
+/// keep byte-identical output.
+///
+/// Both `attach_head` and `merge` run this, so a model that reaches the GLB
+/// writer already presents one target list; the writer can take the first
+/// non-empty element's list as the mesh's morph names.
+pub(crate) fn share_blend_targets(m: &mut Mdl) {
+    // A target is identified by its slot, so a hash that occurs twice within one
+    // element keeps two slots: the shared list repeats a hash as often as the
+    // element that carries it most often does. Collapsing them would silently
+    // drop one target's deltas.
+    let mut hashes: Vec<u32> = Vec::new();
+    let mut slots: Vec<usize> = Vec::new();
+    for e in &m.elements {
+        let mut counts: Vec<(u32, usize)> = Vec::new();
+        for t in &e.blend {
+            match counts.iter_mut().find(|(h, _)| *h == t.name_hash) {
+                Some(c) => c.1 += 1,
+                None => counts.push((t.name_hash, 1)),
+            }
+        }
+        for (h, n) in counts {
+            match hashes.iter().position(|x| *x == h) {
+                Some(i) => slots[i] = slots[i].max(n),
+                None => {
+                    hashes.push(h);
+                    slots.push(n);
+                }
+            }
+        }
+    }
+    if hashes.is_empty() {
+        return;
+    }
+    let shared: Vec<u32> = hashes
+        .iter()
+        .zip(&slots)
+        .flat_map(|(&h, &n)| std::iter::repeat(h).take(n))
+        .collect();
+
+    for e in &mut m.elements {
+        let mut old = std::mem::take(&mut e.blend);
+        // `remove` takes the earliest remaining occurrence, so repeated hashes
+        // fill their slots in the element's original order.
+        e.blend = shared
+            .iter()
+            .map(|&h| match old.iter().position(|t| t.name_hash == h) {
+                Some(i) => old.remove(i),
+                None => BlendTarget { name_hash: h, deltas: Vec::new() },
+            })
+            .collect();
+    }
 }
 
 /// For each head-rig bone: the body bone it follows and the matrix carrying a
@@ -239,6 +317,22 @@ fn bake_head_element(e: &mut Element, skin: &[(usize, Mat4)], rigid: &Mat4) {
                 s.data[v * c..v * c + 3].copy_from_slice(&d);
             }
         }
+        // A morph delta is a displacement, so it takes the same rigid motion
+        // without the translation: only the rotation part applies.
+        let baked = e
+            .stream(attr::POSITION)
+            .map(|s| s.data.len() / 3)
+            .unwrap_or(nv)
+            .min(nv);
+        for t in &mut e.blend {
+            t.deltas.retain_mut(|(v, d)| {
+                if *v as usize >= baked {
+                    return false;
+                }
+                *d = mat4_transform_dir(rigid, *d);
+                true
+            });
+        }
         return;
     };
 
@@ -252,31 +346,15 @@ fn bake_head_element(e: &mut Element, skin: &[(usize, Mat4)], rigid: &Mat4) {
     let nc = ni.map(|i| e.streams[i].components_per_vertex().max(3)).unwrap_or(3);
 
     for v in 0..nv {
-        // Only the explicit weights count; the fourth index is padding.
-        let mut inf: Vec<(usize, f32)> = Vec::with_capacity(wc);
-        for k in 0..wc {
-            let (ib, wb) = (v * 4 + k, v * wc + k);
-            if ib >= idx_in.len() || wb >= w_in.len() {
-                break;
-            }
-            if w_in[wb] > 1e-6 {
-                inf.push((idx_in[ib] as usize, w_in[wb]));
-            }
-        }
-        if inf.is_empty() {
-            inf.push((0, 1.0));
-        }
-        let sum: f32 = inf.iter().map(|(_, w)| *w).sum();
-        for (_, w) in inf.iter_mut() {
-            *w /= sum;
-        }
+        let (buf, n) = blend_influences(&idx_in, &w_in, wc, v);
+        let inf = &buf[..n];
         let mat_of = |h: usize| skin.get(h).copied().unwrap_or(skin[0]);
 
         if let Some(p) = pos.as_mut() {
             if v * 3 + 3 <= p.len() {
                 let src = [p[v * 3], p[v * 3 + 1], p[v * 3 + 2]];
                 let mut acc = [0f32; 3];
-                for (h, w) in &inf {
+                for (h, w) in inf {
                     let q = mat4_transform_point(&mat_of(*h).1, src);
                     for d in 0..3 {
                         acc[d] += q[d] * w;
@@ -289,7 +367,7 @@ fn bake_head_element(e: &mut Element, skin: &[(usize, Mat4)], rigid: &Mat4) {
             if v * nc + 3 <= n.len() {
                 let src = [n[v * nc], n[v * nc + 1], n[v * nc + 2]];
                 let mut acc = [0f32; 3];
-                for (h, w) in &inf {
+                for (h, w) in inf {
                     let q = mat4_transform_dir(&mat_of(*h).1, src);
                     for d in 0..3 {
                         acc[d] += q[d] * w;
@@ -302,7 +380,7 @@ fn bake_head_element(e: &mut Element, skin: &[(usize, Mat4)], rigid: &Mat4) {
 
         // Remap onto body bones, merging head bones that share a target.
         let mut merged: Vec<(usize, f32)> = Vec::with_capacity(inf.len());
-        for (h, w) in &inf {
+        for (h, w) in inf {
             let b = mat_of(*h).0;
             match merged.iter_mut().find(|(mb, _)| *mb == b) {
                 Some(slot) => slot.1 += *w,
@@ -329,6 +407,12 @@ fn bake_head_element(e: &mut Element, skin: &[(usize, Mat4)], rigid: &Mat4) {
         }
     }
 
+    // The bake rewrites streams in place and never reorders vertices, so a morph
+    // delta's vertex index is already the index of the vertex it moves; only the
+    // count can be wrong, and `bake_blend_deltas` drops those. Bound on the
+    // positions actually present, since a truncated stream stops the bake early.
+    let baked = pos.as_ref().map(|p| p.len() / 3).unwrap_or(nv).min(nv);
+
     if let (Some(pi), Some(p)) = (pi, pos) {
         e.streams[pi].data = p;
     }
@@ -337,6 +421,85 @@ fn bake_head_element(e: &mut Element, skin: &[(usize, Mat4)], rigid: &Mat4) {
     }
     e.streams[ji].data = idx_out;
     e.streams[wi].data = w_out;
+
+    bake_blend_deltas(e, &idx_in, &w_in, wc, baked, skin);
+}
+
+/// Skin one vertex's morph deltas into body space.
+///
+/// A delta is the displacement of a vertex from its base position, so it follows
+/// the same blended skin matrix as POSITION but as a direction: the per-bone
+/// translation is already accounted for by the already-baked base position and
+/// would be applied twice if the deltas were transformed as points. Weights and
+/// vertex indices are the element's own, taken before the weight remap so a head
+/// bone that merged into a body ancestor contributes with its original weight.
+///
+/// `skin[0]` is the fallback for an out-of-range bone, matching POSITION.
+fn bake_blend_deltas(
+    e: &mut Element,
+    idx_in: &[f32],
+    w_in: &[f32],
+    wc: usize,
+    nv: usize,
+    skin: &[(usize, Mat4)],
+) {
+    if e.blend.is_empty() {
+        return;
+    }
+    for t in &mut e.blend {
+        // A delta naming a vertex past the element is stale data; drop it rather
+        // than ship an index the merged primitive cannot address.
+        t.deltas.retain_mut(|(v, d)| {
+            let v = *v as usize;
+            if v >= nv {
+                return false;
+            }
+            let (buf, n) = blend_influences(idx_in, w_in, wc, v);
+            let mut acc = [0f32; 3];
+            for (h, w) in &buf[..n] {
+                let m = &skin.get(*h).copied().unwrap_or(skin[0]).1;
+                let q = mat4_transform_dir(m, *d);
+                for k in 0..3 {
+                    acc[k] += q[k] * w;
+                }
+            }
+            *d = acc;
+            true
+        });
+    }
+}
+
+/// A vertex's skin influences, normalised to sum to one.
+///
+/// Only the explicit weights count; the fourth index slot is padding, so iterate
+/// the weights (see `tpose::Tpose::influences`). A vertex with no usable weight
+/// falls back to bone 0, as the rest of the bake does.
+///
+/// Returns the buffer and how many of its four slots are used. A head model
+/// stores at most three weights and four indices; a corrupt size beyond four is
+/// clamped, since a glTF primitive carries one `JOINTS_0` set of four anyway.
+fn blend_influences(idx_in: &[f32], w_in: &[f32], wc: usize, v: usize) -> ([(usize, f32); 4], usize) {
+    let mut buf = [(0usize, 0.0f32); 4];
+    let mut n = 0;
+    for k in 0..wc.min(4) {
+        let (ib, wb) = (v * 4 + k, v * wc + k);
+        if ib >= idx_in.len() || wb >= w_in.len() {
+            break;
+        }
+        if w_in[wb] > 1e-6 {
+            buf[n] = (idx_in[ib] as usize, w_in[wb]);
+            n += 1;
+        }
+    }
+    if n == 0 {
+        buf[0] = (0, 1.0);
+        n = 1;
+    }
+    let sum: f32 = buf[..n].iter().map(|(_, w)| *w).sum();
+    for slot in buf[..n].iter_mut() {
+        slot.1 /= sum;
+    }
+    (buf, n)
 }
 
 fn normalized(v: [f32; 3]) -> [f32; 3] {
@@ -599,6 +762,198 @@ mod head_attach_tests {
         let wi = &out.elements[0].stream(attr::BLEND_WEIGHTS).unwrap().data;
         assert_eq!(wi.len(), 4, "still two weights per vertex");
         assert!((wi[0] + wi[1] - 1.0).abs() < 1e-6 && (wi[2] + wi[3] - 1.0).abs() < 1e-6, "{wi:?}");
+    }
+
+    /// A morphed vertex must land where the morphed base vertex lands: the delta
+    /// takes the same blended skin matrix, so `baked(p + d) == baked(p) + baked(d)`.
+    ///
+    /// Regression: deltas stayed in the head rig's bind space, so a head that was
+    /// rotated into place still morphed along the old axes.
+    #[test]
+    fn morph_deltas_take_the_same_skin_blend_as_their_vertex() {
+        for g in [Gender::Female, Gender::Male] {
+            let p = pair(g);
+            let head_pose = Pose::compose(&p.head_sk, p.head_rig);
+            let body_pose = Pose::compose(&p.body_sk, p.body_rig);
+            let hr = p.head_rig.index_of("Head").unwrap();
+            let bh = p.body_rig.index_of("Head").unwrap();
+            let m = mat4_mul(
+                &body_pose.world_matrix(bh),
+                &mat4_inverse_affine(&head_pose.world_matrix(hr)),
+            );
+            let base = [0.0, 0.3, 0.03];
+            let delta = [0.004, -0.012, 0.003];
+
+            let mut head = head_model(p.head_rig, hr, base);
+            head.elements[0].blend = vec![BlendTarget { name_hash: 7, deltas: vec![(0, delta)] }];
+            let body_pose_ = Pose::compose(&p.body_sk, p.body_rig);
+            let out = attach_head(&[head], &p.head_sk, p.head_rig, &body_pose_, p.body_rig).unwrap();
+            let got = out.elements[0].blend[0].deltas[0].1;
+
+            let want = mat4_transform_dir(&m, delta);
+            assert!(close(got, want, 1e-6), "{g:?}: {got:?} vs {want:?}");
+
+            // `baked(p + d)` must equal `baked(p) + baked(d)`, which is the whole
+            // point: a delta is a displacement, not an absolute position.
+            let bp = mat4_transform_point(&m, base);
+            let bpd = mat4_transform_point(&m, [base[0] + delta[0], base[1] + delta[1], base[2] + delta[2]]);
+            let sum = [bp[0] + got[0], bp[1] + got[1], bp[2] + got[2]];
+            assert!(close(sum, bpd, 1e-6), "{g:?}: {sum:?} vs {bpd:?}");
+        }
+    }
+
+    /// The fourth index slot is padding, not a fourth influence; a delta must not
+    /// be pulled toward bone 0 by it. Two equal-weight influences land halfway.
+    #[test]
+    fn padding_index_does_not_influence_morph_deltas() {
+        let p = pair(Gender::Female);
+        let head_pose = Pose::compose(&p.head_sk, p.head_rig);
+        let body_pose = Pose::compose(&p.body_sk, p.body_rig);
+        let hr = p.head_rig.index_of("Head").unwrap();
+        let spine3 = p.head_rig.index_of("Spine3").unwrap();
+
+        let base = [0.0, 0.3, 0.03];
+        let mut head = head_model(p.head_rig, hr, base);
+        {
+            let e = &mut head.elements[0];
+            for s in e.streams.iter_mut() {
+                match s.name_hash {
+                    attr::BLEND_INDICES => {
+                        s.data = vec![hr as f32, spine3 as f32, 0.0, 0.0];
+                    }
+                    attr::BLEND_WEIGHTS => {
+                        s.size = 2;
+                        s.data = vec![0.5, 0.5];
+                    }
+                    _ => {}
+                }
+            }
+            e.blend = vec![BlendTarget { name_hash: 7, deltas: vec![(0, [0.01, 0.0, 0.0])] }];
+        }
+        let out = attach_head(&[head], &p.head_sk, p.head_rig, &body_pose, p.body_rig).unwrap();
+        let got = out.elements[0].blend[0].deltas[0].1;
+
+        let skin = head_skin_matrices(p.head_rig, &head_pose, p.body_rig, &body_pose,
+            p.body_rig.index_of("Spine3").unwrap());
+        let a = mat4_transform_dir(&skin[hr].1, [0.01, 0.0, 0.0]);
+        let b = mat4_transform_dir(&skin[spine3].1, [0.01, 0.0, 0.0]);
+        let want = [0.5 * a[0] + 0.5 * b[0], 0.5 * a[1] + 0.5 * b[1], 0.5 * a[2] + 0.5 * b[2]];
+        assert!(close(got, want, 1e-6), "{got:?} vs {want:?}");
+    }
+
+    /// A model with no skin streams is carried rigidly, so its deltas rotate with
+    /// `Spine3` but pick up no translation: a zero delta stays zero.
+    #[test]
+    fn a_skin_free_elements_deltas_rotate_without_translation() {
+        let p = pair(Gender::Female);
+        let mut head = head_model(p.head_rig, 0, [0.0, 0.3, 0.03]);
+        {
+            let e = &mut head.elements[0];
+            e.streams.retain(|s| s.name_hash == attr::POSITION);
+            e.blend = vec![BlendTarget {
+                name_hash: 7,
+                deltas: vec![(0, [0.01, 0.0, 0.0]), (0, [0.0, 0.0, 0.0]), (9, [0.5, 0.0, 0.0])],
+            }];
+        }
+        let body_pose = Pose::compose(&p.body_sk, p.body_rig);
+        let out = attach_head(&[head], &p.head_sk, p.head_rig, &body_pose, p.body_rig).unwrap();
+        let deltas = &out.elements[0].blend[0].deltas;
+        let rigid = body_pose.world_matrix(p.body_rig.index_of("Spine3").unwrap());
+        let want = mat4_transform_dir(&rigid, [0.01, 0.0, 0.0]);
+        assert!(close(deltas[0].1, want, 1e-6), "{:?} vs {want:?}", deltas[0].1);
+        assert_eq!(deltas[1].1, [0.0, 0.0, 0.0], "translation leaked into a delta");
+        // A delta naming a vertex the single-vertex element does not have is
+        // dropped, not shipped with an index nothing can address.
+        assert_eq!(deltas.len(), 2, "{deltas:?}");
+    }
+
+    /// Every element of the attached model must expose the same target list, in
+    /// the same order: glTF keys morph targets by index across a whole mesh.
+    #[test]
+    fn all_elements_share_one_target_list() {
+        let p = pair(Gender::Female);
+        let hr = p.head_rig.index_of("Head").unwrap();
+        let mut head = head_model(p.head_rig, hr, [0.0, 0.3, 0.03]);
+        {
+            let e = &mut head.elements[0];
+            e.num_vertices = 2;
+            for s in e.streams.iter_mut() {
+                match s.name_hash {
+                    attr::POSITION => s.data = vec![0.0, 0.3, 0.03, 0.01, 0.3, 0.03],
+                    attr::BLEND_INDICES => {
+                        s.data = vec![hr as f32, 0.0, 0.0, 0.0, hr as f32, 0.0, 0.0, 0.0]
+                    }
+                    attr::BLEND_WEIGHTS => s.data = vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    _ => {}
+                }
+            }
+            // Out of order, and the second element knows only one of them.
+            e.blend = vec![
+                BlendTarget { name_hash: 0xB0B0, deltas: vec![(1, [0.001, 0.0, 0.0])] },
+                BlendTarget { name_hash: 0xA0A0, deltas: vec![(0, [0.0, 0.002, 0.0])] },
+            ];
+            let mut second = e.clone();
+            second.blend = vec![BlendTarget {
+                name_hash: 0xA0A0,
+                deltas: vec![(1, [0.0, 0.0, 0.003])],
+            }];
+            head.elements.push(second);
+        }
+        let body_pose = Pose::compose(&p.body_sk, p.body_rig);
+        let out = attach_head(&[head], &p.head_sk, p.head_rig, &body_pose, p.body_rig).unwrap();
+
+        let first: Vec<u32> = out.elements[0].blend.iter().map(|t| t.name_hash).collect();
+        assert_eq!(first, vec![0xB0B0, 0xA0A0], "first-seen order is kept");
+        for e in &out.elements {
+            let hs: Vec<u32> = e.blend.iter().map(|t| t.name_hash).collect();
+            assert_eq!(hs, first, "elements disagree on the target list");
+        }
+        // The padded target is present but empty: it moves nothing.
+        assert!(out.elements[1].blend[0].deltas.is_empty());
+        assert_eq!(out.elements[1].blend[1].deltas.len(), 1);
+    }
+
+    /// A head with no morph targets must not grow any.
+    #[test]
+    fn a_head_without_targets_gains_none() {
+        let p = pair(Gender::Female);
+        let hr = p.head_rig.index_of("Head").unwrap();
+        let m = attach(&p, hr, [0.0, 0.3, 0.03]);
+        assert!(m.elements[0].blend.is_empty());
+    }
+
+    /// A repeated hash stays repeated: a target is a slot, so collapsing two slots
+    /// with the same name would drop one of their delta sets.
+    #[test]
+    fn repeated_hashes_keep_their_slots() {
+        let p = pair(Gender::Female);
+        let hr = p.head_rig.index_of("Head").unwrap();
+        let mut head = head_model(p.head_rig, hr, [0.0, 0.3, 0.03]);
+        {
+            let e = &mut head.elements[0];
+            e.blend = vec![
+                BlendTarget { name_hash: 0xA0A0, deltas: vec![(0, [0.001, 0.0, 0.0])] },
+                BlendTarget { name_hash: 0xA0A0, deltas: vec![(0, [0.0, 0.002, 0.0])] },
+            ];
+            // A second element carries the same hash only once and must be padded
+            // back up to two slots.
+            let mut second = e.clone();
+            second.blend = vec![BlendTarget {
+                name_hash: 0xA0A0,
+                deltas: vec![(0, [0.0, 0.0, 0.003])],
+            }];
+            head.elements.push(second);
+        }
+        let body_pose = Pose::compose(&p.body_sk, p.body_rig);
+        let out = attach_head(&[head], &p.head_sk, p.head_rig, &body_pose, p.body_rig).unwrap();
+        assert_eq!(out.elements[0].blend.len(), 2);
+        assert_eq!(out.elements[1].blend.len(), 2, "padded to the repeated count");
+        assert_ne!(
+            out.elements[0].blend[0].deltas[0].1,
+            out.elements[0].blend[1].deltas[0].1,
+            "the two slots keep their own deltas"
+        );
+        assert_eq!(out.elements[1].blend[1].deltas.len(), 0);
     }
 }
 
