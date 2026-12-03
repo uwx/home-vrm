@@ -1006,9 +1006,26 @@ indices; the rig also binds arguments to skeleton joints. The embedded male
 The control-record initializer at `0x135308` provides rig-handle hashes and
 axes, while `0x1343fc` binds ordinary controls to those handles. Control bytes
 are normalized by `0.01`. Several controls use special paths for body, skin,
-and colors rather than direct rig inputs. The executable's formulas are not
-yet translated into the exporter; initialized argument tables, evaluation order
-and output application still need to be verified.
+and colors rather than direct rig inputs.
+
+**The expression sets themselves are decoded.** Each is built by a constructor
+(`0x557ce8` female, `0x574f80` male) into a struct whose fields are: argument
+count (+0x08), a 16-byte descriptor array (+0x0c) of `{index, type, component,
+hash}`, the joint-angle/translation/scale vector vectors (+0x10, +0x18, +0x28),
+a sorted rig-handle hash table (+0x2c) with its count (+0x30), the scalar-argument
+count (+0x40) and an optional `{hash, float}` default table (+0x44). Female:
+366 arguments, 23/35/66 vectors, 3 rig hashes, 29 scalars. Male: 364 arguments,
+23/35/63 vectors, 3 rig hashes, 29 scalars.
+
+Types are 0 = rig-handle vector component, 1 = joint angle, 2 = joint
+translation, 3 = scalar (the morph/expression outputs), 6 = joint scale. The 100
+(female) and 97 (male) type-0 arguments are the evaluator's true inputs, and only
+the race controls' hashes appear in the small rig-hash table, which is why skin,
+makeup and the face-shape knobs cannot be reproduced without running the
+formulas. Every one of the head's morph targets is a type-3 output hash, so the
+hash table is also the whole control-to-morph mapping.
+
+The formulas are not yet executed by the exporter.
 
 **What is feasible, in order of value**
 
