@@ -1188,11 +1188,21 @@ That list was built from morph output, which hid a whole menu: the eye sliders
 ("Spacing and Height", "Angle and Size", "Symmetry and Squint", "Droop and
 Overhang") drive bones only. 110 arguments have an effect in total, but only 20
 of them produce a morph, so the picker had **no eye controls** until that was
-noticed. `face::EYE_ARGS` now carries the 11 eye arguments, served as
-`eye_shape`, and each was confirmed to move geometry - several drive the eyeballs
-themselves, all 386 vertices of each. What separates them is the per-eye
-direction: `150` moves the sockets apart along X, `152` counter-rotates about Z
-(squint), `153` rotates both the same way (droop), `154` counter-rotates (angle). Each was found
+noticed. Rather than patch that one menu, the list is now enumerated from the evaluator
+itself: `FaceEval::effects` runs every argument at 1.0 and records what moves,
+and `face::shape_groups` files each one under its menu by the bones its channels
+name. The result is 86 sliders in 15 groups - head, eyes, brow, nose, ears,
+mouth, chin, cheeks, jowls, jaw, neck, face, shape, accessory - served in
+`/config` as `face_groups`, and a test fails if any menu goes missing again.
+
+What separates the eye sliders is the per-eye direction: `150` moves the sockets
+apart along X, `152` counter-rotates about Z (squint), `153` rotates both the same
+way (droop), `154` counter-rotates (angle). Several drive the eyeballs
+themselves, all 386 vertices of each.
+
+The second argument block (342 and up) repeats the shape knobs at a fraction of
+their range - identical morph targets, smaller peaks - so it is left out rather
+than offered as a duplicate set of sliders. Each was found
 by running the evaluator at 1.0 and keeping the non-zero outputs; an argument is
 labelled by the bone its handle resolves to, or else by its morph hash, because
 the game does not name most of them. `/build` accepts `face=[[arg, value], ...]`

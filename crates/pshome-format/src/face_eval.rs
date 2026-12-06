@@ -227,6 +227,31 @@ impl FaceEval {
             .collect()
     }
 
+    /// Every argument the evaluator responds to, with what it changes.
+    ///
+    /// Enumerated by running each argument at `1.0`, not read from a table. The
+    /// picker groups these into menus; scanning morph output alone would miss
+    /// every bone-driven control, which is how the eye menu came to be absent.
+    pub fn effects(&self, sex: Sex, rig: &crate::rig::Rig) -> Vec<(u32, Vec<u32>, Vec<(ArgKind, &'static str)>)> {
+        let mut out = Vec::new();
+        for i in 0..self.args().len() {
+            let mut f = FaceEval::new(sex);
+            f.set_scalar(i, 1.0);
+            f.evaluate(sex);
+            let morphs: Vec<u32> =
+                f.outputs().filter(|(_, w)| *w != 0.0).map(|(h, _)| h).collect();
+            let bones: Vec<(ArgKind, &'static str)> = f
+                .joint_channels_named(sex, rig)
+                .into_iter()
+                .map(|(k, b, _, _)| (k, rig.name(b)))
+                .collect();
+            if !morphs.is_empty() || !bones.is_empty() {
+                out.push((i as u32, morphs, bones));
+            }
+        }
+        out
+    }
+
     /// Apply the joint channels to a skeleton, in place.
     ///
     /// Angles are degrees, composed as an intrinsic rotation about the channel's

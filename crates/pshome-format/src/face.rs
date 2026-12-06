@@ -301,6 +301,95 @@ pub fn face_shape_label(arg: u32) -> String {
     raw.to_string()
 }
 
+/// Which bone family an argument's joint channels point at.
+fn family(bones: &[(crate::face_eval::ArgKind, &str)]) -> Option<&'static str> {
+    const FAMILIES: &[(&str, &str)] = &[
+        ("eyesocket_jnt", "eyes"),
+        ("eyesocket", "eyes"),
+        ("_eye", "eyes"),
+        ("brow", "brow"),
+        ("nose", "nose"),
+        ("lips", "mouth"),
+        ("tongue", "mouth"),
+        ("chin", "chin"),
+        ("doublechin", "chin"),
+        ("cheek", "cheeks"),
+        ("ear", "ears"),
+        ("jowl", "jowls"),
+        ("jaw", "jaw"),
+        ("skull", "head"),
+        ("head_scale", "head"),
+        ("head_length", "head"),
+        ("neck", "neck"),
+        ("filler", "face"),
+        ("scale_mod", "face"),
+        ("glasses", "accessory"),
+        ("accessory", "accessory"),
+    ];
+    let mut joined = String::new();
+    for (_, n) in bones {
+        joined.push_str(&n.to_ascii_lowercase());
+        joined.push(' ');
+    }
+    FAMILIES
+        .iter()
+        .find(|(needle, _)| joined.contains(needle))
+        .map(|(_, fam)| *fam)
+}
+
+/// Every argument the evaluator responds to, grouped into the menu it belongs to.
+///
+/// Built from [`crate::face_eval::FaceEval::effects`] rather than from morph
+/// output, because a bone-only control - the whole eye menu - produces no morph
+/// and was invisible to a morph-only scan.
+///
+/// The second argument block (342 and up) repeats the shape knobs at a fraction
+/// of their range, the same morph targets at lower peaks, so it is left out
+/// rather than offered as a second set of identical sliders.
+pub fn shape_groups(sex: crate::face_eval::Sex) -> Vec<(&'static str, Vec<(u32, String)>)> {
+    const ORDER: &[&str] = &[
+        "head", "eyes", "brow", "nose", "ears", "mouth", "chin", "cheeks", "jowls", "jaw",
+        "neck", "face", "shape", "accessory", "other",
+    ];
+    let avatar = match sex {
+        crate::face_eval::Sex::Male => 0x2DA3BC3F,
+        crate::face_eval::Sex::Female => 0x8B2A7276,
+    };
+    let Some(rig) = crate::rig::Rig::for_avatar_id(avatar) else {
+        return Vec::new();
+    };
+    let probe = crate::face_eval::FaceEval::new(sex);
+    let mut grouped: std::collections::BTreeMap<&'static str, Vec<(u32, String)>> =
+        Default::default();
+    for (arg, morphs, bones) in probe.effects(sex, &rig) {
+        if arg >= 342 {
+            continue;
+        }
+        let known = face_shape_label(arg);
+        let label = if known.is_empty() {
+            bones
+                .first()
+                .map(|(_, b)| format!("bone {b}"))
+                .unwrap_or_else(|| format!("arg {arg}"))
+        } else {
+            known.clone()
+        };
+        // A morph slider is grouped as a shape control even when it also drags an
+        // accessory bone: `LipsWidth` touches `ACCESSORY_SCALE_Z`, which is
+        // incidental and once filed it under "accessory".
+        let fam = if !morphs.is_empty() && !known.is_empty() {
+            "shape"
+        } else {
+            family(&bones).unwrap_or("other")
+        };
+        grouped.entry(fam).or_default().push((arg, label));
+    }
+    ORDER
+        .iter()
+        .filter_map(|k| grouped.remove(*k).map(|v| (*k, v)))
+        .collect()
+}
+
 #[cfg(test)]
 mod control_tests {
     use super::*;
@@ -337,6 +426,29 @@ mod control_tests {
         assert!(!seen.is_empty());
     }
 
+    /// Every menu the evaluator can drive must appear, and the bone-only ones
+    /// are the point: they produce no morph, so a morph-only scan dropped them
+    /// and the eye menu vanished from the picker.
+    #[test]
+    fn shape_groups_cover_the_bone_only_menus() {
+        let groups = shape_groups(crate::face_eval::Sex::Female);
+        let names: Vec<&str> = groups.iter().map(|(n, _)| *n).collect();
+        for want in ["head", "eyes", "brow", "nose", "ears", "mouth", "chin", "cheeks", "jaw"] {
+            assert!(names.contains(&want), "menu {want} missing from {names:?}");
+        }
+        // The eye menu is entirely bone-driven; if this ever empties, the
+        // enumeration fell back to morphs.
+        let eyes = groups.iter().find(|(n, _)| *n == "eyes").expect("eyes");
+        assert!(eyes.1.len() >= 8, "only {} eye sliders", eyes.1.len());
+        // Every slider must be offerable: a blank label is a bug.
+        for (name, sliders) in &groups {
+            assert!(!sliders.is_empty(), "menu {name} is empty");
+            for (arg, label) in sliders {
+                assert!(!label.is_empty(), "arg {arg} in {name} has no label");
+            }
+        }
+    }
+
     #[test]
     fn control_names_are_unique_and_ordered() {
         assert_eq!(CONTROL_NAMES.len(), 100);
@@ -348,32 +460,6 @@ mod control_tests {
         assert_eq!(uniq.len(), CONTROL_NAMES.len());
     }
 }
-
-/// The creator's eye sliders, which drive joint channels rather than morphs.
-///
-/// These are the arguments behind "Spacing and Height", "Angle and Size",
-/// "Symmetry and Squint" and "Droop and Overhang". They were absent from
-/// [`FACE_SHAPE_ARGS`] because that list was built from morph output alone, so
-/// the picker had no eye controls at all - the eye sliders move bones, and a
-/// bone-only argument produces no morph to notice.
-///
-/// The per-eye directions are what distinguish them: `150` moves the two sockets
-/// in opposite directions along X (spacing), `152` rotates them about Z in
-/// opposite directions (squint), `153` rotates both about X the same way (droop),
-/// `154` counter-rotates about Z (angle).
-pub const EYE_ARGS: &[(u32, &str)] = &[
-    (146, "eyesocket scale"),
-    (149, "eyesocket offset"),
-    (150, "spacing (opposed X)"),
-    (151, "eyesocket scale"),
-    (152, "squint (opposed Z)"),
-    (153, "droop (shared X)"),
-    (154, "angle (counter Z)"),
-    (205, "eye Z rotation"),
-    (206, "eye Y rotation"),
-    (273, "eye pitch (shared X)"),
-    (327, "eye yaw (shared Y)"),
-];
 
 pub const BROW_PALETTE: &[(&str, [f32; 3], [f32; 3])] = &[
     ("blondedark", [0.091, 0.064, 0.038], [0.828, 0.703, 0.469]),

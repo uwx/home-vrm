@@ -1109,27 +1109,28 @@ fn serve(args: &[String]) -> ExitCode {
             .map(|p| serde_json::json!({ "name": p.0, "rgb": pshome_format::eyes::swatch(p) }))
             .collect::<Vec<_>>(),
         "eye_default": "browndark",
-        // Face-shape sliders: expression argument and the bone/morph it drives.
-        // Arguments with no visible effect are absent, so the picker never offers
-        // a knob that does nothing.
         // The creator's control list in the game's order; a preset stores its
         // controls by this index.
         "control_names": pshome_format::face::CONTROL_NAMES,
-        // Eye sliders move bones rather than morphs, so they are listed apart
-        // from face_shape; without them the picker had no eye controls.
-        "eye_shape": pshome_format::face::EYE_ARGS
-            .iter()
-            .map(|(a, label)| serde_json::json!({ "arg": a, "label": label }))
-            .collect::<Vec<_>>(),
-        "face_shape": pshome_format::face::FACE_SHAPE_ARGS
-            .iter()
-            .map(|(a, _)| {
-                serde_json::json!({
-                    "arg": a,
-                    "label": pshome_format::face::face_shape_label(*a),
-                })
+        // Every slider the evaluator responds to, grouped by menu. Enumerated
+        // from the evaluator rather than from morph output: the eye menu drives
+        // bones only, and a morph-only list left it out entirely.
+        "face_groups": pshome_format::face::shape_groups(if gender == Gender::Male {
+            pshome_format::face_eval::Sex::Male
+        } else {
+            pshome_format::face_eval::Sex::Female
+        })
+        .into_iter()
+        .map(|(name, args)| {
+            serde_json::json!({
+                "name": name,
+                "sliders": args
+                    .into_iter()
+                    .map(|(arg, label)| serde_json::json!({ "arg": arg, "label": label }))
+                    .collect::<Vec<_>>(),
             })
-            .collect::<Vec<_>>(),
+        })
+        .collect::<Vec<_>>(),
     })
     .to_string()
     .into_bytes();
