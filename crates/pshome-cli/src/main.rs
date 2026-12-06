@@ -1220,7 +1220,9 @@ fn serve(args: &[String]) -> ExitCode {
             ("GET", p) if p.starts_with("/out/") => match safe_out_path(&out_root, &p[5..]) {
                 Err(()) => (403, "text/plain", b"forbidden".to_vec()),
                 Ok(file) => match std::fs::read(&file) {
-                    Ok(bytes) => (200, "model/gltf-binary", bytes),
+                    // Everything here used to be labelled glTF, so a page under
+                    // /out/ was served as binary and the browser refused it.
+                    Ok(bytes) => (200, content_type(&file), bytes),
                     Err(_) => (404, "text/plain", b"not found".to_vec()),
                 },
             },
@@ -1255,6 +1257,23 @@ fn reason(status: u16) -> &'static str {
 
 fn json_error(msg: &str) -> Vec<u8> {
     serde_json::json!({ "error": msg }).to_string().into_bytes()
+}
+
+/// Content type by extension. Anything unrecognised is glTF, the format this
+/// mostly serves.
+fn content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("glb") => "model/gltf-binary",
+        Some("vrm") => "model/gltf-binary",
+        _ => "application/octet-stream",
+    }
 }
 
 fn safe_out_path(root: &Path, rel: &str) -> Result<PathBuf, ()> {

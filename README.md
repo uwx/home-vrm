@@ -1212,6 +1212,27 @@ vertices / 5.3 mm in the served VRM.
 `--face` takes the **argument** index, not the control number. Use
 `pshome-cli face female <arg>=1` to see which morphs a value produces.
 
+### What an actual render shows
+
+The measurements above are geometry; rendering the exported VRM is what exposed
+the remaining faults. Rendering the head alone is correct - tinted skin, painted
+brows, eyes, nose, lips, ears all where they belong. Rendering the full avatar
+shows two defects that no vertex count could:
+
+- **Grey hair.** The hair colour map is a grey fibre atlas
+  (`mean RGB 51,51,51`) meant to be tinted at load. The preset carries the tint as
+  a 2D palette coordinate (`HairStyleColourX/Y` = 96, 18, plus an index in
+  `HairStyleColour`), not an RGB, and nothing applies it, so the hair renders its
+  untinted grey.
+- **Ragged hairline.** The hair atlas is cut out with a hard alpha test
+  (`alphaMode MASK`, cutoff 0.2); its alpha is essentially binary (40529 pixels at
+  0, 210889 at 255, ~12k in between), so the sawtooth along the silhouette is the
+  atlas's own card edges, not a blending error. It should be fixed by using the
+  hair mask the game uses rather than the raw atlas cutout.
+
+Both are visible only in a render, which is why the earlier work - all of it
+verified by displacement and vertex counts - missed them.
+
 ### Bone structure (race)
 
 The creator's eight "Bone Structure" types are the race controls 1-8. The
