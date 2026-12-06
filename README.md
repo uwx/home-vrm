@@ -1182,7 +1182,17 @@ resolves through - so a control's slot is its position in that ordering, not its
 control number. That is why the numbering appears shuffled.
 
 The picker offers the 20 arguments that actually change the head, listed in
-`face::FACE_SHAPE_ARGS` and served in `/config` as `face_shape`. Each was found
+`face::FACE_SHAPE_ARGS` and served in `/config` as `face_shape`.
+
+That list was built from morph output, which hid a whole menu: the eye sliders
+("Spacing and Height", "Angle and Size", "Symmetry and Squint", "Droop and
+Overhang") drive bones only. 110 arguments have an effect in total, but only 20
+of them produce a morph, so the picker had **no eye controls** until that was
+noticed. `face::EYE_ARGS` now carries the 11 eye arguments, served as
+`eye_shape`, and each was confirmed to move geometry - several drive the eyeballs
+themselves, all 386 vertices of each. What separates them is the per-eye
+direction: `150` moves the sockets apart along X, `152` counter-rotates about Z
+(squint), `153` rotates both the same way (droop), `154` counter-rotates (angle). Each was found
 by running the evaluator at 1.0 and keeping the non-zero outputs; an argument is
 labelled by the bone its handle resolves to, or else by its morph hash, because
 the game does not name most of them. `/build` accepts `face=[[arg, value], ...]`

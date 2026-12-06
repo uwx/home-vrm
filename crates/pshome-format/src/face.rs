@@ -349,6 +349,32 @@ mod control_tests {
     }
 }
 
+/// The creator's eye sliders, which drive joint channels rather than morphs.
+///
+/// These are the arguments behind "Spacing and Height", "Angle and Size",
+/// "Symmetry and Squint" and "Droop and Overhang". They were absent from
+/// [`FACE_SHAPE_ARGS`] because that list was built from morph output alone, so
+/// the picker had no eye controls at all - the eye sliders move bones, and a
+/// bone-only argument produces no morph to notice.
+///
+/// The per-eye directions are what distinguish them: `150` moves the two sockets
+/// in opposite directions along X (spacing), `152` rotates them about Z in
+/// opposite directions (squint), `153` rotates both about X the same way (droop),
+/// `154` counter-rotates about Z (angle).
+pub const EYE_ARGS: &[(u32, &str)] = &[
+    (146, "eyesocket scale"),
+    (149, "eyesocket offset"),
+    (150, "spacing (opposed X)"),
+    (151, "eyesocket scale"),
+    (152, "squint (opposed Z)"),
+    (153, "droop (shared X)"),
+    (154, "angle (counter Z)"),
+    (205, "eye Z rotation"),
+    (206, "eye Y rotation"),
+    (273, "eye pitch (shared X)"),
+    (327, "eye yaw (shared Y)"),
+];
+
 pub const BROW_PALETTE: &[(&str, [f32; 3], [f32; 3])] = &[
     ("blondedark", [0.091, 0.064, 0.038], [0.828, 0.703, 0.469]),
     ("blondelight", [0.163, 0.131, 0.048], [1.000, 0.937, 0.677]),

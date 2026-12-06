@@ -1115,6 +1115,12 @@ fn serve(args: &[String]) -> ExitCode {
         // The creator's control list in the game's order; a preset stores its
         // controls by this index.
         "control_names": pshome_format::face::CONTROL_NAMES,
+        // Eye sliders move bones rather than morphs, so they are listed apart
+        // from face_shape; without them the picker had no eye controls.
+        "eye_shape": pshome_format::face::EYE_ARGS
+            .iter()
+            .map(|(a, label)| serde_json::json!({ "arg": a, "label": label }))
+            .collect::<Vec<_>>(),
         "face_shape": pshome_format::face::FACE_SHAPE_ARGS
             .iter()
             .map(|(a, _)| {
