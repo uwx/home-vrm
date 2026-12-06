@@ -114,6 +114,62 @@ fn inspect_preset(args: &[String]) -> ExitCode {
 ///
 /// `pshome-cli face <male|female> [CONTROL=VALUE ...]` - each assignment drives
 /// one argument of the expression set in the game's own -1..1 units.
+/// `blend <file.mdl> <name|hash>...` - test candidate names against the model's
+/// own blend-target hashes.
+///
+/// A morph target's hash is `!CRC32` of its name, so a guessed name can be
+/// checked outright: a match names the target for good. With no candidates the
+/// command lists the targets that still have no name, which is the list worth
+/// guessing against.
+fn blend_lookup(args: &[String]) -> ExitCode {
+    let Some(path) = args.first() else {
+        eprintln!("usage: pshome-cli blend <file.mdl> [name|hash ...]");
+        return ExitCode::from(2);
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let m = match pshome_format::mdl::parse(&bytes) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut present: std::collections::BTreeMap<u32, usize> = Default::default();
+    for e in &m.elements {
+        for t in &e.blend {
+            *present.entry(t.name_hash).or_default() += 1;
+        }
+    }
+    if args.len() == 1 {
+        println!("{:<10} {:>6}  {}", "hash", "rows", "known name");
+        for (&h, &rows) in &present {
+            let name = pshome_format::mdl::blend::name_of(h).unwrap_or("");
+            println!("{h:08X} {rows:>6}  {name}");
+        }
+        return ExitCode::SUCCESS;
+    }
+    for cand in &args[1..] {
+        // A hash given directly is looked up as is; anything else is hashed.
+        let h = u32::from_str_radix(cand.trim_start_matches("0x"), 16)
+            .ok()
+            .filter(|_| cand.len() == 8 || cand.starts_with("0x"))
+            .unwrap_or_else(|| pshome_format::object::name_hash(cand));
+        let verdict = if present.contains_key(&h) {
+            "TARGET"
+        } else {
+            "no such target"
+        };
+        println!("{cand:<28} -> {h:08X}  {verdict}");
+    }
+    ExitCode::SUCCESS
+}
+
 fn inspect_face(args: &[String]) -> ExitCode {
     use pshome_format::face_eval::{FaceEval, Sex};
     let mut sex = Sex::Female;
@@ -1061,7 +1117,12 @@ fn serve(args: &[String]) -> ExitCode {
         "control_names": pshome_format::face::CONTROL_NAMES,
         "face_shape": pshome_format::face::FACE_SHAPE_ARGS
             .iter()
-            .map(|(a, label)| serde_json::json!({ "arg": a, "label": label }))
+            .map(|(a, _)| {
+                serde_json::json!({
+                    "arg": a,
+                    "label": pshome_format::face::face_shape_label(*a),
+                })
+            })
             .collect::<Vec<_>>(),
     })
     .to_string()
@@ -2551,6 +2612,9 @@ fn main() -> ExitCode {
         }
         if args[0] == "face" {
             return inspect_face(&args[1..]);
+        }
+        if args[0] == "blend" {
+            return blend_lookup(&args[1..]);
         }
         if args[0] == "glb" {
             return export_glb(&args[1..]);

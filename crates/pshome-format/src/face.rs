@@ -257,27 +257,49 @@ pub const CONTROL_NAMES: &[&str] = &[
 /// (see the README table); the rest are left as their morph hash because the game
 /// does not name them and the control-to-slot step is only resolved for those.
 pub const FACE_SHAPE_ARGS: &[(u32, &str)] = &[
-    (1, "morph 04DDBE78"),
-    (5, "morph ED16F7A8"),
-    (7, "morph 88AF5C0D"),
-    (10, "morph AE5487D5"),
-    (14, "morph 87C1FC51"),
+    (1, "04DDBE78"),
+    (5, "ED16F7A8"),
+    (7, "88AF5C0D"),
+    (10, "AE5487D5"),
+    (14, "87C1FC51"),
     (17, "lips (FACE_lips_mod)"),
     (18, "lips (FACE_lips_mod)"),
     (26, "jaw (jawPivotJ_1)"),
-    (33, "morph CFAF5903"),
-    (34, "morph 18529A26"),
-    (35, "morph 94AB37AA"),
+    (33, "CFAF5903"),
+    (34, "18529A26"),
+    (35, "94AB37AA"),
     (36, "FaceAsymmetryX"),
     (37, "EarHeight"),
     (38, "LipsWidth"),
-    (40, "morph 5202F197"),
-    (42, "morph F3430033"),
-    (43, "morph 9E2CEB7E"),
+    (40, "5202F197"),
+    (42, "F3430033"),
+    (43, "9E2CEB7E"),
     (68, "NeckThickness"),
-    (73, "morph 814EE6A1"),
-    (76, "morph F060712C"),
+    (73, "814EE6A1"),
+    (76, "F060712C"),
 ];
+
+/// A slider's label: the control it was confirmed against, else the mesh's own
+/// name for its morph target, else the hash.
+///
+/// Two of these were briefly mislabelled by hash when the mesh already names the
+/// target (`F3430033` is `jawout`, `9E2CEB7E` is `jawleft`), so the lookup goes
+/// through [`crate::mdl::blend::name_of`] rather than trusting the table above.
+pub fn face_shape_label(arg: u32) -> String {
+    let Some((_, raw)) = FACE_SHAPE_ARGS.iter().find(|(a, _)| *a == arg) else {
+        return String::new();
+    };
+    if raw.contains(' ') {
+        return raw.to_string();
+    }
+    if let Ok(h) = u32::from_str_radix(raw, 16) {
+        if let Some(n) = crate::mdl::blend::name_of(h) {
+            return n.to_string();
+        }
+        return format!("morph {raw}");
+    }
+    raw.to_string()
+}
 
 #[cfg(test)]
 mod control_tests {
