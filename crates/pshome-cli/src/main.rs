@@ -394,7 +394,11 @@ fn export_vrm(args: &[String]) -> ExitCode {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--skn" => skn_path = it.next().map(PathBuf::from),
-            "--corpus" => corpus = it.next().map(PathBuf::from),
+            "--corpus" => {
+                if let Some(c) = it.next() {
+                    corpus = Some(PathBuf::from(c));
+                }
+            }
             "--game-dir" => game_dir = it.next().map(PathBuf::from),
             "--tpose-pivot" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
                 Some("shoulder") => pivot = tpose::Pivot::Shoulder,
@@ -552,9 +556,12 @@ fn finish_export(
     // Texture roots: an explicit corpus wins, otherwise search every item root.
     // Depot items each carry their own asset tree, so a path may live in any of
     // them.
-    let search: Vec<PathBuf> = match corpus {
-        Some(c) => vec![c],
-        None => roots,
+    // Every root is searched: the head maps and the eyebrow masks ship in
+    // different archives, and a single explicit corpus cannot hold both.
+    let search: Vec<PathBuf> = if roots.is_empty() {
+        corpus.into_iter().collect()
+    } else {
+        roots
     };
     let hit = std::cell::Cell::new(0usize);
     let missing_names = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
@@ -962,11 +969,20 @@ fn serve(args: &[String]) -> ExitCode {
                     (pshome_format::skin::TONES as i32 - 1 - c).clamp(0, pshome_format::skin::TONES as i32 - 1)
                         as usize
                 });
+                // Control 65 is the eyebrow style, an index into that body's own
+                // style list (the male and female menus differ, so it is resolved
+                // per body rather than named here).
+                let brow_style = preset.controls[65].map(|v| {
+                    let list = pshome_format::face::brow_styles_for(gender == Gender::Male);
+                    let i = (v.max(0.0) as usize).min(list.len().saturating_sub(1));
+                    list[i]
+                });
                 presets.push(serde_json::json!({
                     "number": number,
                     "clothing": preset.clothing,
                     "body_width": body_width,
                     "skin": skin,
+                    "brow_style": brow_style,
                 }));
             }
         }
@@ -2038,6 +2054,7 @@ fn build_manifest(args: &[String]) -> ExitCode {
 
 fn export_outfit(args: &[String]) -> ExitCode {
     let mut mdl_paths: Vec<PathBuf> = Vec::new();
+    let mut corpora: Vec<PathBuf> = Vec::new();
     let mut game_dir: Option<PathBuf> = None;
     let mut skn_path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
@@ -2067,7 +2084,11 @@ fn export_outfit(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
-            "--corpus" => corpus = it.next().map(PathBuf::from),
+            "--corpus" => {
+                if let Some(c) = it.next() {
+                    corpora.push(PathBuf::from(c));
+                }
+            }
             "--game-dir" => game_dir = it.next().map(PathBuf::from),
             "--name" => name = it.next().cloned(),
             "--no-tpose" => do_tpose = false,
@@ -2132,9 +2153,12 @@ fn export_outfit(args: &[String]) -> ExitCode {
         }
     }
 
-    let roots: Vec<PathBuf> = corpus
-        .clone()
-        .into_iter()
+    // Every `--corpus` is a root: the head maps and the eyebrow masks ship in
+    // different archives, so one corpus cannot hold both.
+    let corpus = corpora.first().cloned();
+    let roots: Vec<PathBuf> = corpora
+        .iter()
+        .cloned()
         .chain(mdl_paths[0].parent().and_then(detect_corpus_root))
         .collect();
     let head_skn = head_skn_path.and_then(|p| match std::fs::read(&p) {

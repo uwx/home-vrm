@@ -233,14 +233,36 @@ impl Index {
                 None => "medium",
             };
             let style = face::style_agf(layer, part);
-            let mask = self
-                .path_for(&style)
-                .and_then(|p| std::fs::read(p).ok())
-                .or_else(|| self.game_bytes(&style))
-                .and_then(|b| agf::parse(&b).ok());
-            if let Some(mask) = mask {
-                let colour = self.look.brow.unwrap_or(layer.colour);
-                face::composite(&mut img.rgba, img.width as usize, img.height as usize, &mask, colour, layer.opacity);
+            // The masks ship by full path under the body's head/texgen; a bare
+            // file name can only match a loose file (the depot tree), never an
+            // archive entry, so build the real paths and try those too.
+            let mut candidates: Vec<String> = Vec::new();
+            for g in ["male", "female"] {
+                candidates.push(format!("characters_v2/{g}/{g}01/head/texgen/{style}"));
+            }
+            candidates.push(format!("characters_v2/generic/generic_01/head/textures/{style}"));
+            candidates.push(style.clone());
+            let mask = candidates.iter().find_map(|p| {
+                self.path_for(p)
+                    .and_then(|q| std::fs::read(q).ok())
+                    .or_else(|| self.game_bytes(p))
+                    .and_then(|b| agf::parse(&b).ok())
+            });
+            match mask {
+                Some(mask) => {
+                    let colour = self.look.brow.unwrap_or(layer.colour);
+                    face::composite(&mut img.rgba, img.width as usize, img.height as usize, &mask, colour, layer.opacity);
+                }
+                // A missing mask used to leave the head bare with no hint that the
+                // style was ignored, which reads as "the style does nothing".
+                None => {
+                    if !self.warned_style.replace(true) {
+                        eprintln!(
+                            "warning: eyebrow mask {style} not found (it ships inside the rig \
+                             archive, not the game install); eyebrows left unpainted"
+                        );
+                    }
+                }
             }
         }
         // Makeup goes on the head map only, and after the brows so a strong

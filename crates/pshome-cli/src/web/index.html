@@ -526,6 +526,11 @@ $('#preset').addEventListener('change', (e) => {
   // Body fatness is the one customisation value the exporter reproduces faithfully
   // (control 9 is the same quantity as --body-width). Absent means "not in this
   // format", which keeps the slider where the user left it.
+  // The preset's eyebrow style, already resolved against this body's own list.
+  if (preset.brow_style) {
+    state.brow_style = preset.brow_style === 'normal' ? null : preset.brow_style;
+    $('#browstyle').value = preset.brow_style;
+  }
   // The preset's own skin tone, already mapped into the picker's index order.
   if (typeof preset.skin === 'number' && preset.skin !== state.skin) {
     state.skin = preset.skin;

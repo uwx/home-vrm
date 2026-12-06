@@ -186,9 +186,19 @@ pub fn brow_style_exists(part: &str, male: bool) -> bool {
     BROW_STYLES.iter().any(|s| s.1 == part && if male { s.2 } else { s.3 })
 }
 
-/// Style names available to a body, in menu order.
+/// Style names available to a body, in the menu's own order.
+///
+/// The orders differ and are not a subset of a single list: the male menu is
+/// Thin, Monobrow, Normal, Thick while the female is Thin, Drawn, Normal, Thick
+/// (each `ITEM_LIST` in `*_CharacterCustomisation.xml`), and an index in a preset
+/// refers to that order. Deriving one by filtering the other puts `drawn` last
+/// for the female, which is wrong.
 pub fn brow_styles_for(male: bool) -> Vec<&'static str> {
-    BROW_STYLES.iter().filter(|s| if male { s.2 } else { s.3 }).map(|s| s.0).collect()
+    if male {
+        vec!["thin", "mono", "normal", "thick"]
+    } else {
+        vec!["thin", "drawn", "normal", "thick"]
+    }
 }
 
 /// The mask file for `layer` in style `part` (the default layer is `medium`).
@@ -330,7 +340,10 @@ mod tests {
         assert!(brow_style_exists("mono", true) && !brow_style_exists("mono", false));
         assert!(brow_style_exists("drawn", false) && !brow_style_exists("drawn", true));
         assert_eq!(brow_styles_for(true), ["thin", "mono", "normal", "thick"]);
-        assert_eq!(brow_styles_for(false), ["thin", "normal", "thick", "drawn"]);
+        // Female menu order differs in the second slot, not the last: the drawn
+        // style sits after Thin in the ITEM_LIST, so a preset index of 1 means
+        // drawn, not normal.
+        assert_eq!(brow_styles_for(false), ["thin", "drawn", "normal", "thick"]);
         assert_eq!(brow_style_part("nonsense"), None);
     }
 }
