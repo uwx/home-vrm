@@ -1056,6 +1056,9 @@ fn serve(args: &[String]) -> ExitCode {
         // Face-shape sliders: expression argument and the bone/morph it drives.
         // Arguments with no visible effect are absent, so the picker never offers
         // a knob that does nothing.
+        // The creator's control list in the game's order; a preset stores its
+        // controls by this index.
+        "control_names": pshome_format::face::CONTROL_NAMES,
         "face_shape": pshome_format::face::FACE_SHAPE_ARGS
             .iter()
             .map(|(a, label)| serde_json::json!({ "arg": a, "label": label }))

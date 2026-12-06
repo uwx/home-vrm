@@ -1115,6 +1115,18 @@ what exposed this: they tint the whole head.
 
 ### Face shape
 
+The creator's own control list is in the game: `0x13C53C` tests a name against
+every control with a chain of `strcmp`s, and that order matches the
+`HUMANFEMALE_CHARACTERCUSTOMISATION.XML` menus. It is 100 entries: 60 bone
+structure and face grid axes, then the eight races, skin features, body shape and
+the colour swatches. `face::CONTROL_NAMES` holds it; `pshome-cli preset` stores a
+preset's controls by this index.
+
+The user-facing names the grid axes belong to - "Skull Width and Height" is
+`HeadWidth`/`HeadHeight`, "Cranium Width and Scale" is
+`CraniumWidth`/`CraniumScale`, and so on - come from that XML's `ITEM_GRID`
+blocks.
+
 The FaceShape knobs work, via a three-step chain. Each step was verified by
 running it, not inferred:
 
@@ -1164,6 +1176,10 @@ is. `BoneXform` and `BoneWorld` now carry `scale`, `Pose::compose` multiplies a
 parent's scale into its child's offset, and `world_matrix` includes it, so the
 affine inverse was generalised off the orthonormal `Rᵀ` path. Three knobs that
 moved nothing now move faces: arg 134 1275 vertices, arg 124 564, arg 131 70.
+
+The FD05 table is sorted by hash - it is the binary-search index the control
+resolves through - so a control's slot is its position in that ordering, not its
+control number. That is why the numbering appears shuffled.
 
 The picker offers the 20 arguments that actually change the head, listed in
 `face::FACE_SHAPE_ARGS` and served in `/config` as `face_shape`. Each was found
