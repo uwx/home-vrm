@@ -484,7 +484,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
+            "--skin" | "--brow" | "--hair" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -1104,6 +1104,18 @@ fn serve(args: &[String]) -> ExitCode {
         // The eyebrow styles this body has, in menu order, and the default.
         "brow_styles": pshome_format::face::brow_styles_for(gender == Gender::Male),
         "brow_style_default": "normal",
+        // Hair uses the same 15 swatches as the brows - the creator's
+        // HairStyleColour menu lists the identical SW_Hair_* set in the same
+        // order - so one list serves both.
+        "hair_palette": pshome_format::face::BROW_PALETTE
+            .iter()
+            .enumerate()
+            .map(|(i, p)| serde_json::json!({
+                "name": p.0,
+                "rgb": pshome_format::face::hair_swatch(i).map(|c| (c * 255.0).round() as u8),
+            }))
+            .collect::<Vec<_>>(),
+        "hair_default": "browndark",
         "eye_presets": pshome_format::eyes::PRESETS
             .iter()
             .map(|p| serde_json::json!({ "name": p.0, "rgb": pshome_format::eyes::swatch(p) }))
@@ -1368,7 +1380,12 @@ fn serve_build(
     }
     // Brow and eye colour: a swatch name or #rrggbb, validated by the build's own
     // flag parser. Each goes in as one argv element, so it cannot become a flag.
-    for (key, flag) in [("brow", "--brow"), ("brow_style", "--brow-style"), ("eyes", "--eyes")] {
+    for (key, flag) in [
+        ("brow", "--brow"),
+        ("hair", "--hair"),
+        ("brow_style", "--brow-style"),
+        ("eyes", "--eyes"),
+    ] {
         if let Some(v) = req.get(key).filter(|v| !v.is_null()) {
             let s = v.as_str().ok_or_else(|| format!("{key} must be a string"))?;
             argv.push(flag.into());
@@ -1487,7 +1504,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
+            "--skin" | "--brow" | "--hair" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -2227,7 +2244,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
+            "--skin" | "--brow" | "--hair" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);

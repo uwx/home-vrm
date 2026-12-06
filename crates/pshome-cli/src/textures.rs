@@ -21,6 +21,8 @@ pub struct Look {
     pub skin: usize,
     /// Brow colour, sRGB 0-1. `None` is the default brown.
     pub brow: Option<[f32; 3]>,
+    /// Hair colour, sRGB 0-1. `None` leaves the grey atlas untinted.
+    pub hair: Option<[f32; 3]>,
     /// Eyebrow style, as the mask's file part (`thin`, `mono`, `medium`, `thick`,
     /// `drawn`). `None` is the default, `medium`.
     pub brow_style: Option<&'static str>,
@@ -66,6 +68,13 @@ impl Look {
                 let s = v.ok_or("--brow expects a swatch name or #rrggbb")?;
                 self.brow = Some(match face::BROW_PALETTE.iter().position(|p| p.0.eq_ignore_ascii_case(s)) {
                     Some(i) => face::brow_swatch(i),
+                    None => parse_hex(s)?.map(|c| c as f32 / 255.0),
+                });
+            }
+            "--hair" => {
+                let s = v.ok_or("--hair expects a swatch name or #rrggbb")?;
+                self.hair = Some(match face::BROW_PALETTE.iter().position(|p| p.0.eq_ignore_ascii_case(s)) {
+                    Some(i) => face::hair_swatch(i),
                     None => parse_hex(s)?.map(|c| c as f32 / 255.0),
                 });
             }
@@ -212,6 +221,12 @@ impl Index {
         }
         if let (Some(colour), true) = (self.look.eyes, eyes::is_iris_map(name)) {
             eyes::recolour(&mut img.rgba, img.width as usize, img.height as usize, colour);
+        }
+        // Hair is a neutral grey fibre atlas: the swatch supplies the colour and
+        // the atlas keeps the shading, so this multiplies. Untinted it renders
+        // grey, which is what it did before --hair existed.
+        if let (Some(colour), true) = (self.look.hair, face::is_hair_map(name)) {
+            face::tint_hair(&mut img.rgba, colour);
         }
         if let Some(layer) = face::layer_for(name) {
             // A style the body does not have (Monobrow on the female, Drawn on the

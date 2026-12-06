@@ -1219,11 +1219,14 @@ the remaining faults. Rendering the head alone is correct - tinted skin, painted
 brows, eyes, nose, lips, ears all where they belong. Rendering the full avatar
 shows two defects that no vertex count could:
 
-- **Grey hair.** The hair colour map is a grey fibre atlas
-  (`mean RGB 51,51,51`) meant to be tinted at load. The preset carries the tint as
-  a 2D palette coordinate (`HairStyleColourX/Y` = 96, 18, plus an index in
-  `HairStyleColour`), not an RGB, and nothing applies it, so the hair renders its
-  untinted grey.
+- ~~**Grey hair.**~~ Fixed. The hair colour map is a neutral grey fibre atlas -
+  every opaque pixel of the female ponytail is exactly `r == g == b`, mean
+  `(61,61,61)` - so it is luminance detail awaiting a colour, and the swatch must
+  be *multiplied* in, which keeps the fibre shading. Hair shares the eyebrow
+  palette: the creator's `HairStyleColour` and `EyebrowsColour` menus list the
+  same 15 `SW_Hair_*` swatches in the same order. `--hair <swatch|#rrggbb>` (and
+  `hair` on the picker's `/build`) tints it; verified on the exported texture,
+  auburn giving `(24,6,0)` and blue `(7,9,26)` where both were `(61,61,61)`.
 - **Ragged hairline.** The hair atlas is cut out with a hard alpha test
   (`alphaMode MASK`, cutoff 0.2); its alpha is essentially binary (40529 pixels at
   0, 210889 at 255, ~12k in between), so the sawtooth along the silhouette is the

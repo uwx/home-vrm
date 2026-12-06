@@ -449,6 +449,41 @@ mod control_tests {
         }
     }
 
+    /// Hair is a neutral grey fibre atlas, so the swatch must supply the colour
+    /// without destroying the shading. A multiply keeps the fibre detail; the
+    /// test pins both the neutrality it depends on and that alpha survives.
+    #[test]
+    fn tinting_hair_colours_it_and_keeps_alpha() {
+        // A grey half-intensity atlas pixel with a mid alpha.
+        let mut px = vec![128, 128, 128, 200];
+        tint_hair(&mut px, [1.0, 0.0, 0.0]);
+        assert_eq!(px, vec![128, 0, 0, 200], "red swatch, alpha untouched");
+
+        // Swatch 4 is "black", but the palette stores a dark/light pair and
+        // brow_swatch returns their midpoint, so it is near-black, not 0.
+        let mut px = vec![255, 255, 255, 255];
+        tint_hair(&mut px, hair_swatch(4));
+        let k = hair_swatch(4);
+        assert_eq!(&px[..3], &k.map(|c| (c * 255.0).round() as u8));
+        assert!(px[0] < 40, "black should be dark, got {}", px[0]);
+
+        // Hair and eyebrows really are the same 15 swatches in the same order.
+        for i in 0..BROW_PALETTE.len() {
+            assert_eq!(hair_swatch(i), brow_swatch(i));
+        }
+    }
+
+    /// The predicate must be specific: tinting an eye or a head map would wreck
+    /// them, and the hair maps are named `<body>_Hair_<style>_C.dds`.
+    #[test]
+    fn only_hair_colour_maps_are_tinted() {
+        assert!(is_hair_map("\\characters_v2\\female\\female01\\hair\\female01_hair_ponytight_c.dds"));
+        assert!(is_hair_map("Female01_Hair_ponybangsband_C.dds"));
+        assert!(!is_hair_map("female01_skin_head_white_c.dds"));
+        assert!(!is_hair_map("generic01_eye_browndark_c.dds"));
+        assert!(!is_hair_map("female01_hair_ponytight_n.dds"));
+    }
+
     #[test]
     fn control_names_are_unique_and_ordered() {
         assert_eq!(CONTROL_NAMES.len(), 100);
@@ -483,6 +518,41 @@ pub const BROW_PALETTE: &[(&str, [f32; 3], [f32; 3])] = &[
 pub fn brow_swatch(index: usize) -> [f32; 3] {
     let (_, dark, light) = BROW_PALETTE[index.min(BROW_PALETTE.len() - 1)];
     [0, 1, 2].map(|c| (dark[c] + light[c]) / 2.0)
+}
+
+/// Tint a hair map with a swatch colour, multiplying as the game does.
+///
+/// Hair ships as a neutral grey fibre atlas - measured on the female pony, every
+/// opaque pixel is exactly `r == g == b` - so the colour map is luminance detail
+/// and the swatch supplies the colour. Multiplying is therefore the operation the
+/// game must use: the atlas already holds the shading, and the swatch only says
+/// what colour that shading is. The alpha channel (the cut-out) is left alone.
+///
+/// Hair shares the eyebrow palette: the creator's `HairStyleColour` and
+/// `EyebrowsColour` menus list the same 15 `SW_Hair_*` swatches in the same
+/// order, so the choice of index is the same.
+pub fn tint_hair(rgba: &mut [u8], colour: [f32; 3]) {
+    if rgba.len() < 4 {
+        return;
+    }
+    let k = colour.map(|c| c.clamp(0.0, 1.0) * 255.0);
+    for px in rgba.chunks_exact_mut(4) {
+        for c in 0..3 {
+            px[c] = (px[c] as f32 * k[c] / 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+/// The hair swatch colour for a palette index, as sRGB 0-1.
+pub fn hair_swatch(index: usize) -> [f32; 3] {
+    brow_swatch(index)
+}
+
+/// Whether a texture is a hair colour map ("luminance detail to be tinted"),
+/// rather than a head map or an eye.
+pub fn is_hair_map(texture: &str) -> bool {
+    let name = crate::shared::basename(texture).to_ascii_lowercase();
+    name.contains("hair") && name.ends_with("_c.dds")
 }
 
 /// The layer for a skin texture, by case-insensitive file name.
