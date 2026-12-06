@@ -1113,6 +1113,38 @@ those sit at a uniform ~0.50 grey with ~0.78 peaks, so they are relief maps.
 Four more are sparse detail maps under 7% coverage. Rendering them in colour is
 what exposed this: they tint the whole head.
 
+### Face shape
+
+The FaceShape knobs work, via a three-step chain. Each step was verified by
+running it, not inferred:
+
+```
+control 23 --FD05 slot 16--> expression argument 38 --> morph 0x47587E38
+```
+
+1. `0x135308` gives each control a rig-handle hash; the hash is found in the
+   head's FD05 table, giving a slot (control 23 -> slot 16).
+2. The expression set's type-0 arguments index that same slot space, so the
+   argument whose index equals the slot is the one that carries the control.
+3. That argument feeds a formula whose type-3 output is a morph target hash,
+   which is a real blend target on the head mesh.
+
+Confirmed controls, with the displacement measured on the exported head:
+
+| control | morph target(s) | vertices moved | peak |
+|---|---|---|---|
+| 23 | `47587E38` | 976 | 15.0 mm |
+| 45 | `858201BE` | 1068 | 17.4 mm |
+| 39 | `244F5EB6` | 1083 | 22.0 mm |
+| 31 | `589DCBCF` | 142 | 8.4 mm |
+
+Eight of the thirty knobs resolve this way. The rest drive joint channels that
+the expression set takes as type-1/2/6 arguments; those reach the skeleton
+rather than a morph, and the exporter does not apply joint edits yet.
+
+`--face` takes the **argument** index, not the control number. Use
+`pshome-cli face female <arg>=1` to see which morphs a value produces.
+
 ### Bone structure (race)
 
 The creator's eight "Bone Structure" types are the race controls 1-8. The
