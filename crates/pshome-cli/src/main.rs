@@ -153,12 +153,32 @@ fn inspect_face(args: &[String]) -> ExitCode {
         .filter(|(_, w)| *w != 0.0)
         .map(|(h, w)| serde_json::json!({ "hash": format!("{h:08X}"), "weight": w }))
         .collect();
+    // Joint channels are reported but not applied: their handles are ATG rig
+    // names resolved at runtime, so they cannot yet be mapped onto a bone.
+    let joints: Vec<_> = eval
+        .joint_channels(sex)
+        .into_iter()
+        .map(|(kind, joint, comp, v)| {
+            serde_json::json!({
+                "kind": match kind {
+                    pshome_format::face_eval::ArgKind::Angle => "angle",
+                    pshome_format::face_eval::ArgKind::Translation => "translation",
+                    pshome_format::face_eval::ArgKind::Scale => "scale",
+                    pshome_format::face_eval::ArgKind::Scalar => "scalar",
+                },
+                "joint": joint,
+                "component": comp,
+                "value": v,
+            })
+        })
+        .collect();
     println!(
         "{}",
         serde_json::json!({
             "sex": match sex { Sex::Male => "male", Sex::Female => "female" },
             "arguments": eval.args().len(),
             "active": outputs,
+            "joints": joints,
         })
     );
     ExitCode::SUCCESS
@@ -2254,7 +2274,7 @@ fn assemble_and_export(
                 return ExitCode::FAILURE;
             }
         };
-        let hsk = match skn::parse_with_rig(&hbytes, hrig) {
+        let mut hsk = match skn::parse_with_rig(&hbytes, hrig) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("error: {e}");

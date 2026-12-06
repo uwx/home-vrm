@@ -147,6 +147,75 @@ impl FaceEval {
         }
     }
 
+    /// The joint channels the evaluator produced, as
+    /// `(kind, joint, component, value)`.
+    ///
+    /// Types 1, 2 and 6 are the joint angle, translation and scale channels; the
+    /// index is the joint's index in the face skeleton (`ControlRig.cpp`).
+    /// Angles are degrees.
+    ///
+    /// Only channels that *moved* are returned, relative to an all-zero input:
+    /// the scale arrays start at 1 and each named component is reset to 0, so a
+    /// fixed rest value is not meaningful - comparing against a zero-input run
+    /// of the same set is.
+    pub fn joint_channels(&self, sex: Sex) -> Vec<(ArgKind, usize, usize, f32)> {
+        let mut base = FaceEval::new(sex);
+        base.evaluate(sex);
+        let mut out = Vec::new();
+        let mut push = |kind: ArgKind, v: &[[f32; 4]], b: &[[f32; 4]]| {
+            for (i, (vec, bv)) in v.iter().zip(b).enumerate() {
+                for (c, (&x, &y)) in vec.iter().zip(bv).enumerate() {
+                    if (x - y).abs() > 1e-6 {
+                        out.push((kind, i, c, x));
+                    }
+                }
+            }
+        };
+        push(ArgKind::Angle, &self.angle, &base.angle);
+        push(ArgKind::Translation, &self.trans, &base.trans);
+        push(ArgKind::Scale, &self.scale, &base.scale);
+        out
+    }
+
+    /// Apply the joint channels to a face skeleton, in place.
+    ///
+    /// The evaluator speaks in degrees, metres and scale factors; a skeleton
+    /// stores a parent-relative rotation quaternion and translation. Angles are
+    /// composed as an intrinsic XYZ rotation (the game's joints are authored for
+    /// that order), translation and scale replace the bind values the way
+    /// `ControlRig.cpp` writes the local transform outright rather than adding to
+    /// it. Scale is applied by scaling the bone's translation, since a `SK08`
+    /// record has no scale channel to carry it.
+    ///
+    /// Returns the number of bones touched, so a caller can tell "nothing
+    /// happened" from "the channels were applied".
+    pub fn apply_to_skeleton(&self, sk: &mut crate::skn::Skeleton, sex: Sex) -> usize {
+        use crate::pose::quat_mul;
+        let ch = self.joint_channels(sex);
+        let mut touched = std::collections::BTreeSet::new();
+        for (kind, joint, comp, v) in ch {
+            let Some(bone) = sk.bones.get_mut(joint) else { continue };
+            match kind {
+                ArgKind::Angle => {
+                    // Degrees around the channel's axis, composed onto the bind
+                    // rotation.
+                    let (s_, c_) = (v.to_radians() * 0.5).sin_cos();
+                    let mut q = [0.0, 0.0, 0.0, c_];
+                    q[comp.min(2)] = s_;
+                    bone.rot = quat_mul(bone.rot, q);
+                }
+                ArgKind::Translation => bone.trans[comp.min(2)] = v,
+                ArgKind::Scale => {
+                    // No scale channel in SK08: fold it into the bone's length.
+                    bone.trans[comp.min(2)] *= v;
+                }
+                ArgKind::Scalar => continue,
+            }
+            touched.insert(joint);
+        }
+        touched.len()
+    }
+
     /// Read a scalar output by argument index.
     pub fn scalar(&self, index: usize) -> f32 {
         self.scalars.get(index).copied().unwrap_or(0.0)
@@ -583,6 +652,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every joint channel a control can move, with the argument that moves it.
+    /// Empty means the face-shape knobs never touch the skeleton and the joint
+    /// path is not worth exporting.
+    #[test]
+    fn joint_channels_are_reachable() {
+        let sex = Sex::Female;
+        let probe = FaceEval::new(sex);
+        let mut found = Vec::new();
+        for i in 0..probe.args().len() {
+            let mut f = FaceEval::new(sex);
+            f.set_scalar(i, 1.0);
+            f.evaluate(sex);
+            let ch = f.joint_channels(sex);
+            if !ch.is_empty() {
+                found.push((i, ch.len(), ch[0]));
+            }
+        }
+        println!("args driving a joint channel: {}", found.len());
+        for f2 in found.iter().take(12) {
+            println!("  arg {:3} -> {} channel(s), first {:?}", f2.0, f2.1, f2.2);
+        }
+        assert!(!found.is_empty(), "no argument drove a joint channel");
     }
 
     #[test]
