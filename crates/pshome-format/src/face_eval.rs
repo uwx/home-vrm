@@ -230,10 +230,11 @@ impl FaceEval {
     /// Apply the joint channels to a skeleton, in place.
     ///
     /// Angles are degrees, composed as an intrinsic rotation about the channel's
-    /// axis. Translation and scale*replace* the bind value, as `ControlRig.cpp`
-    /// writes the local transform outright rather than adding to it. A `SK08`
-    /// record has no scale channel, so scale is folded into the bone's
-    /// translation, which is what a joint's length means here.
+    /// axis. Translation and scale *replace* the bind value, as `ControlRig.cpp`
+    /// writes the local transform outright rather than adding to it. An `SK08`
+    /// record carries no scale, so it defaults to 1 and the channel is the only
+    /// thing that ever sets it; it then reaches the world matrix, where a
+    /// scale-only helper joint moves its children by scaling their offsets.
     ///
     /// Returns how many bones were touched.
     pub fn apply_to_skeleton(
@@ -254,7 +255,7 @@ impl FaceEval {
                     b.rot = quat_mul(b.rot, q);
                 }
                 ArgKind::Translation => b.trans[comp.min(2)] = v,
-                ArgKind::Scale => b.trans[comp.min(2)] *= v,
+                ArgKind::Scale => b.scale[comp.min(2)] = v,
                 ArgKind::Scalar => continue,
             }
             touched.insert(bone);
@@ -752,6 +753,45 @@ mod tests {
         // The record index is not the bone: record 0 is the tongue, bone 0 is
         // the rig root.
         assert_ne!(named[0].1, 0);
+    }
+
+    /// A scale-only knob must actually do something. `FACE_scale_mod` sits above
+    /// the head with a real offset, so scaling it moves the face - and it used to
+    /// move nothing, because scale had no field to live in and the "fold it into
+    /// the translation" shortcut does nothing to a joint's children.
+    #[test]
+    fn scale_channel_reaches_the_pose() {
+        let sex = Sex::Female;
+        let rig = crate::rig::Rig::for_avatar_id(0x8B2A7276).expect("female head rig");
+        let mut sk = crate::skn::Skeleton {
+            id: 0x8B2A7276,
+            bones: rig
+                .bones
+                .iter()
+                .map(|_| crate::skn::BoneXform {
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                    trans: [0.0, 0.1, 0.0],
+                    scale: [1.0; 3],
+                })
+                .collect(),
+        };
+        let before = crate::pose::Pose::compose(&sk, &rig);
+        let mut f = FaceEval::new(sex);
+        f.set_scalar(134, 1.0);
+        f.evaluate(sex);
+        assert!(f.apply_to_skeleton(&mut sk, sex, &rig) > 0);
+        let after = crate::pose::Pose::compose(&sk, &rig);
+
+        let moved = (0..rig.len())
+            .filter(|&i| {
+                (0..3).any(|k| (before.bones[i].pos[k] - after.bones[i].pos[k]).abs() > 1e-6)
+            })
+            .count();
+        assert!(moved > 0, "a scale channel moved no bone");
+        // The rig is a chain, so the scale has to reach the world matrix too,
+        // not just the local bone.
+        let scaled = (0..rig.len()).any(|i| after.bones[i].scale[0] < 0.99);
+        assert!(scaled, "scale never reached the world matrix");
     }
 
     /// The deformation has to reach the mesh. Substituting a deformed skeleton

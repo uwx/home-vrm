@@ -133,6 +133,41 @@ pub const LAYERS: &[FaceLayer] = &[
 /// `COLOUR_2` of each `<ITEM>` in `EyebrowsColour`, identical in both genders' files.
 /// `COLOUR_1` is the dark tone and `COLOUR_2` the light one (`blue` is black and
 /// blue, `white` is grey and white).
+/// The expression arguments that change the head, with the morph targets or
+/// joints each one drives.
+///
+/// Found by running the game's own evaluator at `1.0` (`pshome-cli face`) and
+/// keeping every argument with non-zero output - arrow, never inferred. The
+/// picker builds its sliders from this, so it only offers knobs with a visible
+/// effect.
+///
+/// These are **argument** indices, not the creator's control numbers: the two
+/// differ by the FD05 slot step. Nor are the names invented - an argument is
+/// labelled by the bone its joint handle resolves to, or else by the morph
+/// target hash it moves, because the game does not name most of these.
+pub const FACE_SHAPE_ARGS: &[(u32, &str)] = &[
+    (1, "morph 04DDBE78"),
+    (5, "morph ED16F7A8"),
+    (7, "morph 88AF5C0D"),
+    (10, "morph AE5487D5"),
+    (14, "morph 87C1FC51"),
+    (17, "lips (FACE_lips_mod)"),
+    (18, "lips (FACE_lips_mod)"),
+    (26, "jaw (jawPivotJ_1)"),
+    (33, "morph CFAF5903"),
+    (34, "morph 18529A26"),
+    (35, "morph 94AB37AA"),
+    (36, "morph 858201BE"),
+    (37, "morph 244F5EB6"),
+    (38, "morph 47587E38"),
+    (40, "morph 5202F197"),
+    (42, "morph F3430033"),
+    (43, "morph 9E2CEB7E"),
+    (68, "morph 589DCBCF"),
+    (73, "morph 814EE6A1"),
+    (76, "morph F060712C"),
+];
+
 pub const BROW_PALETTE: &[(&str, [f32; 3], [f32; 3])] = &[
     ("blondedark", [0.091, 0.064, 0.038], [0.828, 0.703, 0.469]),
     ("blondelight", [0.163, 0.131, 0.048], [1.000, 0.937, 0.677]),

@@ -48,6 +48,11 @@ pub struct BoneXform {
     pub rot: [f32; 4],
     /// Parent-relative translation in metres.
     pub trans: [f32; 3],
+    /// Parent-relative scale. `SK08` stores none, so it is always 1 on load; the
+    /// facial expression set writes it (joint scale handles), and it has to reach
+    /// the world matrix because a helper joint's effect comes from scaling its
+    /// children's offsets, not its own position.
+    pub scale: [f32; 3],
 }
 
 #[derive(Clone, Debug)]
@@ -188,7 +193,7 @@ pub fn parse(bytes: &[u8]) -> Result<Skeleton, SknError> {
             f32_at(bytes, base + TRANS_OFF + 4),
             f32_at(bytes, base + TRANS_OFF + 8),
         ];
-        bones.push(BoneXform { rot, trans });
+        bones.push(BoneXform { rot, trans, scale: [1.0; 3] });
     }
 
     Ok(Skeleton { id, bones })

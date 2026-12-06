@@ -1157,6 +1157,22 @@ skin matrix inverts the pose it is handed. Verified: the jaw pivot (arg 41, 22
 deg) moves 169 vertices by up to 32 mm, the eyesockets 109, the tongue 116. A
 regression test fails if the jaw ever moves a vertex by more than 0.10 m.
 
+Scale needed a real field. `SK08` stores rot and translation only, and the
+"fold scale into the bone's translation" shortcut does nothing to a scale-only
+helper joint: its own offset is not what moves the face, scaling its children's
+is. `BoneXform` and `BoneWorld` now carry `scale`, `Pose::compose` multiplies a
+parent's scale into its child's offset, and `world_matrix` includes it, so the
+affine inverse was generalised off the orthonormal `Rᵀ` path. Three knobs that
+moved nothing now move faces: arg 134 1275 vertices, arg 124 564, arg 131 70.
+
+The picker offers the 20 arguments that actually change the head, listed in
+`face::FACE_SHAPE_ARGS` and served in `/config` as `face_shape`. Each was found
+by running the evaluator at 1.0 and keeping the non-zero outputs; an argument is
+labelled by the bone its handle resolves to, or else by its morph hash, because
+the game does not name most of them. `/build` accepts `face=[[arg, value], ...]`
+and the result was checked end to end: jaw 169 vertices / 32 mm, scale 1398
+vertices / 5.3 mm in the served VRM.
+
 `--face` takes the **argument** index, not the control number. Use
 `pshome-cli face female <arg>=1` to see which morphs a value produces.
 

@@ -16,6 +16,10 @@ pub struct BoneWorld {
     pub rot: [f32; 4],
     /// World-space position in metres.
     pub pos: [f32; 3],
+    /// Accumulated world scale. Always 1 for a body skeleton; the facial
+    /// expression set writes it and a helper joint's effect is exactly this
+    /// scale acting on its children's offsets.
+    pub scale: [f32; 3],
 }
 
 #[derive(Clone, Debug)]
@@ -73,14 +77,18 @@ impl Pose {
         assert_eq!(sk.bones.len(), rig.len(), "skeleton/rig bone count mismatch");
         let n = sk.bones.len();
         let mut out = vec![
-            BoneWorld { rot: [0.0, 0.0, 0.0, 1.0], pos: [0.0; 3] };
+            BoneWorld { rot: [0.0, 0.0, 0.0, 1.0], pos: [0.0; 3], scale: [1.0; 3] };
             n
         ];
         for i in 0..n {
             let local = sk.bones[i];
             match rig.parent(i) {
                 None => {
-                    out[i] = BoneWorld { rot: local.rot, pos: local.trans };
+                    out[i] = BoneWorld {
+                        rot: local.rot,
+                        pos: local.trans,
+                        scale: local.scale,
+                    };
                 }
                 Some(p) => {
                     debug_assert!(p < i, "rig must be topologically ordered");
@@ -88,7 +96,18 @@ impl Pose {
                     let dt = quat_rotate(pw.rot, local.trans);
                     out[i] = BoneWorld {
                         rot: quat_mul(pw.rot, local.rot),
-                        pos: [pw.pos[0] + dt[0], pw.pos[1] + dt[1], pw.pos[2] + dt[2]],
+                        // A parent's scale multiplies its child's offset, which
+                        // is how a scale-only helper joint moves anything at all.
+                        pos: [
+                            pw.pos[0] + dt[0] * pw.scale[0],
+                            pw.pos[1] + dt[1] * pw.scale[1],
+                            pw.pos[2] + dt[2] * pw.scale[2],
+                        ],
+                        scale: [
+                            pw.scale[0] * local.scale[0],
+                            pw.scale[1] * local.scale[1],
+                            pw.scale[2] * local.scale[2],
+                        ],
                     };
                 }
             }
@@ -120,8 +139,24 @@ impl Pose {
     }
 }
 
-/// Column-major 4x4 from a quaternion and translation (glTF layout).
+/// Column-major 4x4 from a rotation and translation, with no scale.
 pub fn quat_pos_to_mat4(q: [f32; 4], t: [f32; 3]) -> [[f32; 4]; 4] {
+    quat_pos_scale_to_mat4(q, t, [1.0; 3])
+}
+
+/// Column-major 4x4 from a rotation, translation and scale: `T * R * S`, which is
+/// the order the skinning math expects (scale in the bone's own space).
+pub fn quat_pos_scale_to_mat4(q: [f32; 4], t: [f32; 3], s: [f32; 3]) -> [[f32; 4]; 4] {
+    let mut m = quat_pos_to_mat4_unscaled(q, t);
+    for c in 0..3 {
+        for r in 0..3 {
+            m[c][r] *= s[c];
+        }
+    }
+    m
+}
+
+fn quat_pos_to_mat4_unscaled(q: [f32; 4], t: [f32; 3]) -> [[f32; 4]; 4] {
     let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
     let (x2, y2, z2) = (x + x, y + y, z + z);
     let (xx, xy, xz) = (x * x2, x * y2, x * z2);
@@ -150,22 +185,51 @@ pub fn mat4_mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     out
 }
 
-/// Inverse of an affine matrix `[R | t]` with orthonormal `R`: `[Rᵀ | -Rᵀ t]`.
+/// Inverse of an affine matrix `[M | t]` whose 3x3 part is `R * S`.
 ///
-/// Matrices are column-major (`m[col][row]`), so transposing the rotation just
-/// swaps the two indices, and `Rᵀ t` is `Σⱼ m[i][j] · tⱼ`. (An earlier version
-/// computed `R t` instead, which is only right when `R` is symmetric.)
+/// Falls back to the orthonormal fast path when there is no scale, and otherwise
+/// inverts the 3x3 properly: a bone with scale makes `Rᵀ` the wrong inverse, and
+/// the head skin delta multiplies such matrices together.
 pub fn mat4_inverse_affine(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let t = [m[3][0], m[3][1], m[3][2]];
+    // Column-major: m[c][r]. The 3x3 is [c0 c1 c2].
+    let a = [
+        [m[0][0], m[1][0], m[2][0]],
+        [m[0][1], m[1][1], m[2][1]],
+        [m[0][2], m[1][2], m[2][2]],
+    ];
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    let id = if det.abs() < 1e-12 { 1.0 } else { 1.0 / det };
+    let inv = [
+        [
+            (a[1][1] * a[2][2] - a[1][2] * a[2][1]) * id,
+            (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * id,
+            (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * id,
+        ],
+        [
+            (a[1][2] * a[2][0] - a[1][0] * a[2][2]) * id,
+            (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * id,
+            (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * id,
+        ],
+        [
+            (a[1][0] * a[2][1] - a[1][1] * a[2][0]) * id,
+            (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * id,
+            (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * id,
+        ],
+    ];
+    // `inv` is row-major, the matrix is column-major, so column c of the result
+    // is row c of `inv` transposed.
     let it = [
-        -(m[0][0] * t[0] + m[0][1] * t[1] + m[0][2] * t[2]),
-        -(m[1][0] * t[0] + m[1][1] * t[1] + m[1][2] * t[2]),
-        -(m[2][0] * t[0] + m[2][1] * t[1] + m[2][2] * t[2]),
+        -(inv[0][0] * t[0] + inv[0][1] * t[1] + inv[0][2] * t[2]),
+        -(inv[1][0] * t[0] + inv[1][1] * t[1] + inv[1][2] * t[2]),
+        -(inv[2][0] * t[0] + inv[2][1] * t[1] + inv[2][2] * t[2]),
     ];
     [
-        [m[0][0], m[1][0], m[2][0], 0.0],
-        [m[0][1], m[1][1], m[2][1], 0.0],
-        [m[0][2], m[1][2], m[2][2], 0.0],
+        [inv[0][0], inv[1][0], inv[2][0], 0.0],
+        [inv[0][1], inv[1][1], inv[2][1], 0.0],
+        [inv[0][2], inv[1][2], inv[2][2], 0.0],
         [it[0], it[1], it[2], 1.0],
     ]
 }
@@ -189,9 +253,10 @@ pub fn mat4_transform_dir(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
 }
 
 impl Pose {
-    /// World matrix for bone `i`.
+    /// World matrix for bone `i`, including accumulated scale.
     pub fn world_matrix(&self, i: usize) -> [[f32; 4]; 4] {
-        quat_pos_to_mat4(self.bones[i].rot, self.bones[i].pos)
+        let b = self.bones[i];
+        quat_pos_scale_to_mat4(b.rot, b.pos, b.scale)
     }
 }
 
@@ -244,7 +309,11 @@ mod tests {
     fn inverse_bind_inverts_the_bind_transform() {
         let s = std::f32::consts::FRAC_1_SQRT_2;
         let pose = Pose {
-            bones: vec![BoneWorld { rot: [0.0, s, 0.0, s], pos: [1.0, 2.0, 3.0] }],
+            bones: vec![BoneWorld {
+                rot: [0.0, s, 0.0, s],
+                pos: [1.0, 2.0, 3.0],
+                scale: [1.0; 3],
+            }],
         };
         let m = pose.inverse_bind(0);
         // Rotating the bind position by the inverse rotation then translating

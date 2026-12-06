@@ -1053,6 +1053,13 @@ fn serve(args: &[String]) -> ExitCode {
             .map(|p| serde_json::json!({ "name": p.0, "rgb": pshome_format::eyes::swatch(p) }))
             .collect::<Vec<_>>(),
         "eye_default": "browndark",
+        // Face-shape sliders: expression argument and the bone/morph it drives.
+        // Arguments with no visible effect are absent, so the picker never offers
+        // a knob that does nothing.
+        "face_shape": pshome_format::face::FACE_SHAPE_ARGS
+            .iter()
+            .map(|(a, label)| serde_json::json!({ "arg": a, "label": label }))
+            .collect::<Vec<_>>(),
     })
     .to_string()
     .into_bytes();
