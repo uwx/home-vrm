@@ -1140,7 +1140,22 @@ Confirmed controls, with the displacement measured on the exported head:
 
 Eight of the thirty knobs resolve this way. The rest drive joint channels that
 the expression set takes as type-1/2/6 arguments; those reach the skeleton
-rather than a morph, and the exporter does not apply joint edits yet.
+rather than a morph, and the exporter now applies them.
+
+The mapping was the whole difficulty. A joint argument selects a 12-byte record
+`{handle, -1, orient}` from `exprset+0x14/0x1c/0x44`; that handle is `~CRC32` of
+the bone name in **lower case** (`0xa7b8f40f` is `tongue_01`) and is resolved at
+runtime by `0x808A18`. It is *not* the record index - record 0 is the tongue while
+bone 0 is Spine3 - which is why using the index swung the whole head by 247 mm.
+All 23 angle, 35 translation and 29 scale handles resolve against the head rig
+for both bodies.
+
+On the export path the channels move the face bones, and the deformation is
+appended to the head's skin matrix as `pose(a) * inverse(bind(a))`: passing the
+deformed skeleton in as if it were the bind pose cancels exactly, because the
+skin matrix inverts the pose it is handed. Verified: the jaw pivot (arg 41, 22
+deg) moves 169 vertices by up to 32 mm, the eyesockets 109, the tongue 116. A
+regression test fails if the jaw ever moves a vertex by more than 0.10 m.
 
 `--face` takes the **argument** index, not the control number. Use
 `pshome-cli face female <arg>=1` to see which morphs a value produces.

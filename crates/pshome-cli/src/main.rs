@@ -1768,6 +1768,38 @@ fn declared_models(obj: &Path) -> Result<Vec<PathBuf>, String> {
 /// Print which vertices a bone influences, where they sit and what else moves
 /// them. Used to decide whether a shoulder band is sleeve or chest.
 fn dump_bone_weights(m: &mdl::Mdl, name: &str) -> Result<(), ()> {
+    if name == "*" {
+        // Histogram of joint indices actually referenced, per element.
+        let rig = Rig::for_avatar_id(m.skeleton_id).ok_or(())?;
+        for (ei, e) in m.elements.iter().enumerate() {
+            let (Some(ji), Some(wi)) = (
+                e.stream(mdl::attr::BLEND_INDICES),
+                e.stream(mdl::attr::BLEND_WEIGHTS),
+            ) else { continue };
+            let wc = wi.components_per_vertex();
+            let mut hist = std::collections::BTreeMap::<usize, u32>::new();
+            for v in 0..e.num_vertices as usize {
+                for k in 0..wc.min(4) {
+                    let i = v * 4 + k;
+                    let w = v * wc + k;
+                    if i >= ji.data.len() || w >= wi.data.len() {
+                        continue;
+                    }
+                    if wi.data[w] <= 0.0 {
+                        continue;
+                    }
+                    let j = ji.data[i] as usize;
+                    *hist.entry(j).or_default() += 1;
+                }
+            }
+            let parts: Vec<String> = hist
+                .iter()
+                .map(|(j, n)| format!("{}={}", rig.name(*j), n))
+                .collect();
+            println!("el{ei} {} joints: {}", e.num_vertices, parts.join(" "));
+        }
+        return Ok(());
+    }
     let Some(rig) = Rig::for_avatar_id(m.skeleton_id) else {
         eprintln!("unknown skeleton 0x{:08X}", m.skeleton_id);
         return Err(());
@@ -2281,8 +2313,38 @@ fn assemble_and_export(
                 return ExitCode::FAILURE;
             }
         };
+        let mut face_deform: Option<(
+            pshome_format::skn::Skeleton,
+            pshome_format::skn::Skeleton,
+        )> = None;
+        // Joint-driven face shape: the evaluator's angle/translation/scale
+        // channels name bones by ~CRC32 handle, so they deform the face skeleton
+        // before it is composed and the mesh follows through its skin weights.
+        if !look.face.is_empty() {
+            let sex = look.face_sex;
+            let mut eval = pshome_format::face_eval::FaceEval::new(sex);
+            for &(k, v) in &look.face {
+                eval.set_scalar(k, v);
+            }
+            eval.evaluate(sex);
+            // Keep the pristine skeleton: the deform must be a delta against the
+            // bind pose, not a second copy of it.
+            let bind = hsk.clone();
+            let n = eval.apply_to_skeleton(&mut hsk, sex, hrig);
+            if n > 0 {
+                println!("face      {n} face bone(s) moved by joint channels");
+                face_deform = Some((bind, hsk.clone()));
+            }
+        }
         let body_bind = Pose::compose(&sk, rig);
-        match outfit::attach_head(&head_models, &hsk, hrig, &body_bind, rig) {
+        match outfit::attach_head_deformed(
+            &head_models,
+            face_deform.as_ref().map(|(b, _)| b).unwrap_or(&hsk),
+            hrig,
+            &body_bind,
+            rig,
+            face_deform.as_ref().map(|(_, d)| d),
+        ) {
             Ok(attached) => {
                 println!(
                     "attached  {} head item(s) via {} ({})",

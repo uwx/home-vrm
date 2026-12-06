@@ -20,6 +20,18 @@
 
 use crate::face_eval_data::{self as data, female, male};
 
+/// `~CRC32` of the lower-cased name: the ATG rig handle for a bone or control.
+fn name_hash(name: &str) -> u32 {
+    let mut h = 0xFFFF_FFFFu32;
+    for b in name.bytes() {
+        h ^= b.to_ascii_lowercase() as u32;
+        for _ in 0..8 {
+            h = if h & 1 != 0 { (h >> 1) ^ 0xEDB8_8320 } else { h >> 1 };
+        }
+    }
+    h
+}
+
 /// How an expression argument is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArgKind {
@@ -52,6 +64,8 @@ pub struct FaceEval {
     angle: Vec<[f32; 4]>,
     trans: Vec<[f32; 4]>,
     scale: Vec<[f32; 4]>,
+    /// Handle hash per channel vector, in the game's order: angle, trans, scale.
+    joint_handle: [[u32; 35]; 3],
 }
 
 /// An expression set is chosen by the body's gender.
@@ -131,6 +145,10 @@ impl FaceEval {
             angle: vec![[0.0; 4]; need(ArgKind::Angle)],
             trans: vec![[0.0; 4]; need(ArgKind::Translation)],
             scale: vec![[0.0; 4]; need(ArgKind::Scale)],
+            joint_handle: match sex {
+                Sex::Male => data::MALE_HANDLES,
+                Sex::Female => data::FEMALE_HANDLES,
+            },
             args,
         }
     }
@@ -158,7 +176,7 @@ impl FaceEval {
     /// the scale arrays start at 1 and each named component is reset to 0, so a
     /// fixed rest value is not meaningful - comparing against a zero-input run
     /// of the same set is.
-    pub fn joint_channels(&self, sex: Sex) -> Vec<(ArgKind, usize, usize, f32)> {
+    pub fn joint_channels(&self, sex: Sex) -> Vec<(ArgKind, u32, usize, f32)> {
         let mut base = FaceEval::new(sex);
         base.evaluate(sex);
         let mut out = Vec::new();
@@ -166,7 +184,16 @@ impl FaceEval {
             for (i, (vec, bv)) in v.iter().zip(b).enumerate() {
                 for (c, (&x, &y)) in vec.iter().zip(bv).enumerate() {
                     if (x - y).abs() > 1e-6 {
-                        out.push((kind, i, c, x));
+                        // The index selects a 12-byte record whose first word is
+                        // the ATG handle, not the record number itself.
+                        let slot = match kind {
+                            ArgKind::Angle => 0,
+                            ArgKind::Translation => 1,
+                            ArgKind::Scale => 2,
+                            ArgKind::Scalar => continue,
+                        };
+                        let h = self.joint_handle[slot].get(i).copied().unwrap_or(0);
+                        out.push((kind, h, c, x));
                     }
                 }
             }
@@ -177,41 +204,60 @@ impl FaceEval {
         out
     }
 
-    /// Apply the joint channels to a face skeleton, in place.
+    /// The joint channels, resolved to bone names.
     ///
-    /// The evaluator speaks in degrees, metres and scale factors; a skeleton
-    /// stores a parent-relative rotation quaternion and translation. Angles are
-    /// composed as an intrinsic XYZ rotation (the game's joints are authored for
-    /// that order), translation and scale replace the bind values the way
-    /// `ControlRig.cpp` writes the local transform outright rather than adding to
-    /// it. Scale is applied by scaling the bone's translation, since a `SK08`
-    /// record has no scale channel to carry it.
+    /// A joint argument does not index a bone: it selects a 12-byte record whose
+    /// first word is an ATG rig handle, and that handle is `~CRC32` of the bone
+    /// name in **lower case** (`0xa7b8f40f` is `tongue_01`). Resolving it against
+    /// the rig's own bone list gives the real index; using the record position
+    /// instead addresses the wrong bone entirely (record 0 is the tongue, bone 0
+    /// is Spine3).
+    pub fn joint_channels_named(&self, sex: Sex, rig: &crate::rig::Rig) -> Vec<(ArgKind, usize, usize, f32)> {
+        let by_hash: std::collections::HashMap<u32, usize> = rig
+            .bones
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| (name_hash(name), i))
+            .collect();
+        self.joint_channels(sex)
+            .into_iter()
+            .filter_map(|(kind, handle, comp, v)| {
+                by_hash.get(&handle).map(|&bone| (kind, bone, comp, v))
+            })
+            .collect()
+    }
+
+    /// Apply the joint channels to a skeleton, in place.
     ///
-    /// Returns the number of bones touched, so a caller can tell "nothing
-    /// happened" from "the channels were applied".
-    pub fn apply_to_skeleton(&self, sk: &mut crate::skn::Skeleton, sex: Sex) -> usize {
+    /// Angles are degrees, composed as an intrinsic rotation about the channel's
+    /// axis. Translation and scale*replace* the bind value, as `ControlRig.cpp`
+    /// writes the local transform outright rather than adding to it. A `SK08`
+    /// record has no scale channel, so scale is folded into the bone's
+    /// translation, which is what a joint's length means here.
+    ///
+    /// Returns how many bones were touched.
+    pub fn apply_to_skeleton(
+        &self,
+        sk: &mut crate::skn::Skeleton,
+        sex: Sex,
+        rig: &crate::rig::Rig,
+    ) -> usize {
         use crate::pose::quat_mul;
-        let ch = self.joint_channels(sex);
         let mut touched = std::collections::BTreeSet::new();
-        for (kind, joint, comp, v) in ch {
-            let Some(bone) = sk.bones.get_mut(joint) else { continue };
+        for (kind, bone, comp, v) in self.joint_channels_named(sex, rig) {
+            let Some(b) = sk.bones.get_mut(bone) else { continue };
             match kind {
                 ArgKind::Angle => {
-                    // Degrees around the channel's axis, composed onto the bind
-                    // rotation.
                     let (s_, c_) = (v.to_radians() * 0.5).sin_cos();
                     let mut q = [0.0, 0.0, 0.0, c_];
                     q[comp.min(2)] = s_;
-                    bone.rot = quat_mul(bone.rot, q);
+                    b.rot = quat_mul(b.rot, q);
                 }
-                ArgKind::Translation => bone.trans[comp.min(2)] = v,
-                ArgKind::Scale => {
-                    // No scale channel in SK08: fold it into the bone's length.
-                    bone.trans[comp.min(2)] *= v;
-                }
+                ArgKind::Translation => b.trans[comp.min(2)] = v,
+                ArgKind::Scale => b.trans[comp.min(2)] *= v,
                 ArgKind::Scalar => continue,
             }
-            touched.insert(joint);
+            touched.insert(bone);
         }
         touched.len()
     }
@@ -676,6 +722,113 @@ mod tests {
             println!("  arg {:3} -> {} channel(s), first {:?}", f2.0, f2.1, f2.2);
         }
         assert!(!found.is_empty(), "no argument drove a joint channel");
+    }
+
+    /// A joint channel names its bone by `~CRC32` handle, not by record index.
+    /// Getting that wrong silently animates the wrong bone, so pin the two that
+    /// are easiest to check by eye: the jaw pivot and the tongue.
+    #[test]
+    fn joint_handles_name_real_bones() {
+        let sex = Sex::Female;
+        let rig = crate::rig::Rig::for_avatar_id(0x8B2A7276).expect("female head rig");
+        let mut jaw = FaceEval::new(sex);
+        jaw.set_scalar(41, 1.0);
+        jaw.evaluate(sex);
+        let named = jaw.joint_channels_named(sex, &rig);
+        assert_eq!(named.len(), 1, "arg 41 should move exactly one bone");
+        let (kind, bone, comp, v) = named[0];
+        assert_eq!(kind, ArgKind::Angle);
+        assert_eq!(rig.name(bone), "jawPivotJ_1");
+        assert_eq!(comp, 0);
+        assert!((v - 22.0).abs() < 1e-4, "jaw angle {v}");
+
+        let mut tongue = FaceEval::new(sex);
+        tongue.set_scalar(23, 1.0);
+        tongue.evaluate(sex);
+        let named = tongue.joint_channels_named(sex, &rig);
+        assert_eq!(named.len(), 1);
+        assert_eq!(rig.name(named[0].1), "TONGUE_01");
+        assert!((named[0].3 + 35.0).abs() < 1e-4, "tongue angle");
+        // The record index is not the bone: record 0 is the tongue, bone 0 is
+        // the rig root.
+        assert_ne!(named[0].1, 0);
+    }
+
+    /// The deformation has to reach the mesh. Substituting a deformed skeleton
+    /// for the bind pose cancels out exactly, because the skin matrix inverts the
+    /// pose it is given; the delta has to be appended instead.
+    #[test]
+    fn deformed_head_moves_vertices() {
+        // Two roots: the head model and the skeletons ship in different depot
+        // items, so a single corpus cannot hold both.
+        let (Some(model_root), Some(rig_root)) = (
+            std::env::var_os("PSHOME_TEST_CORPUS"),
+            std::env::var_os("PSHOME_TEST_RIGS"),
+        ) else {
+            return;
+        };
+        let head = std::path::PathBuf::from(model_root)
+            .join("CHARACTERS_V2/FEMALE/FEMALE01/HEAD/FEMALE01_HEAD_LOD1.MDL");
+        let skn =
+            std::path::PathBuf::from(rig_root).join("SKELETON_V2/FEMALE01_FACE_SKELETON.SKN");
+        let (Ok(mb), Ok(sb)) = (std::fs::read(&head), std::fs::read(&skn)) else {
+            eprintln!("skip: {head:?} / {skn:?} not present");
+            return;
+        };
+        let m = crate::mdl::parse(&mb).expect("head model");
+        let rig = crate::rig::Rig::for_avatar_id(0x8B2A7276).expect("head rig");
+        let sk = crate::skn::parse_with_rig(&sb, &rig).expect("face skeleton");
+
+        let mut eval = FaceEval::new(Sex::Female);
+        eval.set_scalar(41, 1.0);
+        eval.evaluate(Sex::Female);
+        let mut deformed = sk.clone();
+        assert_eq!(eval.apply_to_skeleton(&mut deformed, Sex::Female, &rig), 1);
+
+        let body_rig = crate::rig::Rig::for_avatar_id(m.skeleton_id).expect("body rig");
+        let body_bind = crate::pose::Pose::compose(&sk, &body_rig).clone();
+        let out = crate::outfit::attach_head_deformed(
+            std::slice::from_ref(&m),
+            &sk,
+            &rig,
+            &body_bind,
+            &body_rig,
+            Some(&deformed),
+        )
+        .expect("attach");
+        let plain = crate::outfit::attach_head(
+            std::slice::from_ref(&m),
+            &sk,
+            &rig,
+            &body_bind,
+            &body_rig,
+        )
+        .expect("attach");
+
+        let positions = |mdl: &crate::mdl::Mdl| -> Vec<[f32; 3]> {
+            mdl.elements
+                .iter()
+                .filter_map(|e| e.stream(crate::mdl::attr::POSITION))
+                .flat_map(|s| s.data.chunks_exact(3))
+                .map(|p| [p[0], p[1], p[2]])
+                .collect()
+        };
+        let (a, b) = (positions(&plain), positions(&out));
+        let moved = a
+            .iter()
+            .zip(&b)
+            .filter(|(p, q)| {
+                (0..3).any(|i| (p[i] - q[i]).abs() > 1e-4)
+            })
+            .count();
+        assert!(moved > 50, "jaw open moved only {moved} vertices");
+        let peak = a
+            .iter()
+            .zip(&b)
+            .map(|(p, q)| (0..3).fold(0f32, |m, i| m.max((p[i] - q[i]).abs())))
+            .fold(0f32, f32::max);
+        // A jaw that swings tens of centimetres means the wrong bone was hit.
+        assert!(peak < 0.10, "jaw open moved a vertex {peak} m");
     }
 
     #[test]

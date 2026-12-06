@@ -132,6 +132,24 @@ pub fn attach_head(
     body_pose: &Pose,
     body_rig: &Rig,
 ) -> Result<Mdl, String> {
+    attach_head_deformed(items, head_sk, head_rig, body_pose, body_rig, None)
+}
+
+/// [`attach_head`], additionally applying a face deformation.
+///
+/// `deform_sk` is the same skeleton with joint channels baked in. The head mesh
+/// is authored in the bind pose, and the bind terms below cancel a straight
+/// substitution, so the deformation has to be appended as a skinning delta
+/// `D_a = pose(a) * inverse(bind(a))` - `M_a * D_a` - rather than by passing the
+/// deformed skeleton in as if it were the bind.
+pub fn attach_head_deformed(
+    items: &[Mdl],
+    head_sk: &Skeleton,
+    head_rig: &Rig,
+    body_pose: &Pose,
+    body_rig: &Rig,
+    deform_sk: Option<&Skeleton>,
+) -> Result<Mdl, String> {
     let spine3 = body_rig
         .index_of("Spine3")
         .ok_or("body rig has no Spine3 to anchor the head rig to")?;
@@ -153,7 +171,17 @@ pub fn attach_head(
         ));
     }
 
-    let skin = head_skin_matrices(head_rig, &head_pose, body_rig, body_pose, spine3);
+    let mut skin = head_skin_matrices(head_rig, &head_pose, body_rig, body_pose, spine3);
+    if let Some(dsk) = deform_sk {
+        let dpose = Pose::compose(dsk, head_rig);
+        for (a, entry) in skin.iter_mut().enumerate() {
+            let delta = mat4_mul(
+                &dpose.world_matrix(a),
+                &mat4_inverse_affine(&head_pose.world_matrix(a)),
+            );
+            entry.1 = mat4_mul(&entry.1, &delta);
+        }
+    }
     // Used only for a stray element that carries no skin streams at all.
     let rigid = body_pose.world_matrix(spine3);
 
