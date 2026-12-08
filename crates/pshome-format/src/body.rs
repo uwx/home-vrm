@@ -34,6 +34,19 @@ pub fn width_weights(width: f32) -> [(u32, f32); 4] {
 /// with that name hash. Returns how many elements changed. A target index past the
 /// element's vertices is ignored rather than trusted.
 pub fn apply(mdl: &mut Mdl, weights: &[(u32, f32)]) -> usize {
+    // The expression set can name the same morph target from several arguments -
+    // a race control reports its target three times at weight 1.0. Those are the
+    // same blend target, so the weight is one value, not a sum: applying each in
+    // turn tripled the displacement and made the shape look torn.
+    let mut merged: Vec<(u32, f32)> = Vec::with_capacity(weights.len());
+    for &(hash, w) in weights {
+        match merged.iter_mut().find(|(h, _)| *h == hash) {
+            Some(slot) => slot.1 = slot.1.max(w),
+            None => merged.push((hash, w)),
+        }
+    }
+    let weights = merged.as_slice();
+
     let mut changed = 0;
     for e in &mut mdl.elements {
         let nv = e.num_vertices as usize;
@@ -99,6 +112,53 @@ mod tests {
 
     fn pos(m: &Mdl, el: usize) -> Vec<f32> {
         m.elements[el].streams[0].data.clone()
+    }
+
+    /// The expression set reports a race target once per argument that feeds it -
+    /// three times, at the same weight. Those are one blend target, so the weight
+    /// must not be summed: doing so tripled the displacement (21.9 mm where the
+    /// game intends 7.3 mm) and the head looked torn.
+    #[test]
+    fn duplicated_weights_apply_once() {
+        let Some(dir) = std::env::var_os("PSHOME_TEST_CORPUS") else { return };
+        let path = std::path::Path::new(&dir)
+            .join("CHARACTERS_V2/FEMALE/FEMALE01/HEAD/FEMALE01_HEAD_LOD1.MDL");
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        let base = crate::mdl::parse(&bytes).expect("head");
+        let hash = crate::mdl::parse(&bytes)
+            .expect("head")
+            .elements
+            .iter()
+            .flat_map(|e| e.blend.iter())
+            .map(|t| t.name_hash)
+            .next()
+            .expect("a blend target");
+
+        let peak = |weights: &[(u32, f32)]| -> f32 {
+            let mut m = base.clone();
+            apply(&mut m, weights);
+            let pos = |mdl: &crate::mdl::Mdl| -> Vec<[f32; 3]> {
+                mdl.elements
+                    .iter()
+                    .filter_map(|e| e.stream(crate::mdl::attr::POSITION))
+                    .flat_map(|s| s.data.chunks_exact(3))
+                    .map(|p| [p[0], p[1], p[2]])
+                    .collect()
+            };
+            pos(&base)
+                .iter()
+                .zip(pos(&m))
+                .map(|(a, b)| (0..3).fold(0f32, |acc, k| acc.max((a[k] - b[k]).abs())))
+                .fold(0f32, f32::max)
+        };
+
+        let once = peak(&[(hash, 1.0)]);
+        let thrice = peak(&[(hash, 1.0), (hash, 1.0), (hash, 1.0)]);
+        assert!(once > 0.0, "the target moves nothing");
+        assert!(
+            (once - thrice).abs() < 1e-6,
+            "one weight {once} differs from three {thrice}"
+        );
     }
 
     #[test]

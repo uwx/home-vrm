@@ -1191,6 +1191,13 @@ within -17 %..0 % of the neutral head and the export produces 5 morph weights
 across 4 elements. Two tests pin this - head width at +1 must be 1.0286, and no
 single argument at +1 may move a channel by 60 or more.
 
+**Duplicate morph hashes must be applied once.** The expression set names one
+blend target from every argument that feeds it: a race control reports its target
+three times at weight 1.0. `body::apply` used to add each in turn, so the target
+was applied three times and the shape looked torn - RaceWhite at full weight moved
+21.9 mm where the game intends 7.3 mm, and all eight races at once moved 95.2 mm
+instead of 31.7. Duplicates are now merged by taking the weight once.
+
 **Morph coverage.** 49 arguments produce a morph; 11 of them belong to a creator
 control (the eight races, `LipsDepth`, `LipsFullness`, `RaceNewAsian`). The other
 38 address internal bone lanes - `tongue_01`, `FACE_scale_mod`, `FACE_skull_mod`
