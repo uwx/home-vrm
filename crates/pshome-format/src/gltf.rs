@@ -596,6 +596,7 @@ pub fn build_full_with(
         // material hash: every avatar element shares base `0x1CA1FF20`
         // ("default") while carrying a distinct instance hash.
         let mut mat_ref = String::new();
+        let mut blend_ref: Option<String> = None;
         let mat = match e.explicit_material {
             Some(i) => mdl.materials.get(i),
             None => mdl
@@ -642,6 +643,7 @@ pub fn build_full_with(
 
             // With an alpha map the coverage is real and the material is a cut-out
             // (see `MaterialSpec::alpha_with_map`); otherwise render state decides.
+            let mut blend_pass: Option<String> = None;
             let spec = crate::material::spec(mat);
             let alpha_mode = spec.alpha_with_map(alpha.is_some());
 
@@ -682,9 +684,60 @@ pub fn build_full_with(
                 b.uses_unlit = true;
             }
             m.push('}');
+            // Build the blend twin before the mask material is moved into the
+            // list, so it can share the same pbr/normal strings.
+            blend_pass = if spec.wants_two_pass() && alpha.is_some() {
+                let mut bm = String::from("{");
+                bm.push_str(&pbr);
+                if let Some(ti) = nrm {
+                    bm.push_str(&format!(r#","normalTexture":{{"index":{ti}}}"#));
+                }
+                if spec.emissive {
+                    bm.push_str(r#","emissiveFactor":[1,1,1]"#);
+                }
+                bm.push_str(r#","alphaMode":"BLEND""#);
+                if spec.double_sided {
+                    bm.push_str(r#","doubleSided":true"#);
+                }
+                if spec.unlit {
+                    bm.push_str(r#","extensions":{"KHR_materials_unlit":{}}"#);
+                }
+                bm.push('}');
+                Some(bm)
+            } else {
+                None
+            };
             let mi = b.materials.len();
             b.materials.push(m);
             mat_ref = format!(r#","material":{mi}"#);
+            blend_ref = blend_pass.map(|bm| {
+                let bi = b.materials.len();
+                b.materials.push(bm);
+                format!(r#","material":{bi}"#)
+            });
+            // The blend pass material, when the render state both tests and
+            // blends: same textures and flags, only the alpha mode differs.
+            blend_pass = if spec.wants_two_pass() && alpha.is_some() {
+                let mut bm = String::from("{");
+                bm.push_str(&pbr);
+                if let Some(ti) = nrm {
+                    bm.push_str(&format!(r#","normalTexture":{{"index":{ti}}}"#));
+                }
+                if spec.emissive {
+                    bm.push_str(r#","emissiveFactor":[1,1,1]"#);
+                }
+                bm.push_str(r#","alphaMode":"BLEND""#);
+                if spec.double_sided {
+                    bm.push_str(r#","doubleSided":true"#);
+                }
+                if spec.unlit {
+                    bm.push_str(r#","extensions":{"KHR_materials_unlit":{}}"#);
+                }
+                bm.push('}');
+                Some(bm)
+            } else {
+                None
+            };
         }
 
         let ia = b.push_u16_indices(&tris);
@@ -716,6 +769,25 @@ pub fn build_full_with(
         }
         prim.push('}');
         prims.push(prim);
+
+        // Hair both alpha-tests and blends in the game (render state bits 0, 1
+        // and 4). glTF allows one alpha mode per material, so the second pass is
+        // a second primitive over the same geometry with a BLEND material: the
+        // MASK pass writes depth, which fixes back faces drawing over front, and
+        // the BLEND pass supplies the soft strand edge the cut-out would spike.
+        if let Some(mr) = blend_ref.as_ref() {
+            let mut blend_prim = format!(
+                r#"{{"attributes":{{{}}},"indices":{}{},"mode":4"#,
+                attrs.join(","),
+                ia,
+                mr
+            );
+            if !morph_targets.is_empty() {
+                blend_prim.push_str(&format!(r#","targets":[{}]"#, morph_targets.join(",")));
+            }
+            blend_prim.push('}');
+            prims.push(blend_prim);
+        }
     }
 
     // ---- nodes ------------------------------------------------------------

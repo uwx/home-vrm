@@ -89,6 +89,8 @@ pub enum AlphaMode {
 pub struct MaterialSpec {
     pub shade: ShadeClass,
     pub alpha: AlphaMode,
+    /// `renderStateBits`, kept so the two-pass case can be recognised.
+    pub bits: u32,
     pub metallic: f32,
     pub roughness: f32,
     pub double_sided: bool,
@@ -110,6 +112,7 @@ pub struct MaterialSpec {
 const RS_ALPHA_BLEND: u32 = 1;
 const RS_ALPHA_TEST: u32 = 2;
 const RS_CULL: u32 = 8;
+const RS_ZWRITE: u32 = 4;
 
 /// Derive glTF properties from an MDL material.
 ///
@@ -153,6 +156,7 @@ pub fn spec(m: &Material) -> MaterialSpec {
     MaterialSpec {
         shade,
         alpha,
+        bits,
         metallic,
         roughness,
         double_sided: !cull,
@@ -170,22 +174,30 @@ impl MaterialSpec {
         }
     }
 
+    /// True when the render state both tests and blends, which the game does for
+    /// hair (`rs` bit 0 and bit 1 both set). glTF allows one alpha mode per
+    /// material, so the faithful encoding is two passes over the same geometry:
+    /// a MASK pass that writes depth, then a BLEND pass for the soft edge.
+    /// Neither alone is right - MASK spikes the strand tips, BLEND loses the
+    /// depth write and back faces draw over front ones.
+    pub fn wants_two_pass(&self) -> bool {
+        self.bits & RS_ALPHA_TEST != 0
+            && self.bits & RS_ALPHA_BLEND != 0
+            && self.bits & RS_ZWRITE != 0
+    }
+
     /// The alpha mode once it is known whether the material has a separate alpha
     /// map (`alphaMap`, used by hair).
     ///
-    /// A material with a map blends. Home draws hair blended *with* z-write,
-    /// which glTF cannot express, and an earlier version cut out instead to avoid
-    /// overlapping cards sorting wrongly. That traded away the strand tips: the
-    /// alpha map's edge is a soft feather, so a cut-out slices it into a hard
-    /// sawtooth, which is what the ragged hairline was. Rendering both modes on
-    /// the same asset shows BLEND keeping the strands and MASK spiking them, so
-    /// the feather wins over the sorting risk - and the hair here is a shell, not
-    /// a stack of cards, so there is nothing to sort.
-    ///
-    /// Without a map the render state alone decides.
+    /// With a map the material cuts out, and the caller adds a second BLEND pass
+    /// when [`wants_two_pass`](Self::wants_two_pass) holds. Cut-out alone was
+    /// tried and gave a sawtooth where the alpha map's edge is a soft feather;
+    /// blend alone lost the depth write, so distant hair drew over nearer hair.
+    /// The game does both, and two passes is how that is spelled in glTF.
     pub fn alpha_with_map(&self, has_alpha_map: bool) -> AlphaMode {
         match (has_alpha_map, self.alpha) {
-            (true, _) => AlphaMode::Blend,
+            (true, AlphaMode::Mask(r)) => AlphaMode::Mask(r),
+            (true, _) => AlphaMode::Mask(0.5),
             (false, a) => a,
         }
     }
@@ -323,10 +335,28 @@ mod tests {
     /// Cutting out instead slices the feather into a sawtooth along the hairline;
     /// rendering both modes on the same asset is what settled it.
     #[test]
-    fn an_alpha_map_makes_the_material_blend() {
-        assert_eq!(spec_with(AlphaMode::Opaque).alpha_with_map(true), AlphaMode::Blend);
-        assert_eq!(spec_with(AlphaMode::Blend).alpha_with_map(true), AlphaMode::Blend);
-        assert_eq!(spec_with(AlphaMode::Mask(0.3)).alpha_with_map(true), AlphaMode::Blend);
+    fn an_alpha_map_makes_the_material_cut_out() {
+        assert_eq!(spec_with(AlphaMode::Opaque).alpha_with_map(true), AlphaMode::Mask(0.5));
+        assert_eq!(spec_with(AlphaMode::Blend).alpha_with_map(true), AlphaMode::Mask(0.5));
+        // The authored cutoff is kept, so the strands survive as the game intends.
+        assert_eq!(spec_with(AlphaMode::Mask(0.3)).alpha_with_map(true), AlphaMode::Mask(0.3));
+    }
+
+    /// Hair's render state is `rs=0x7`: alpha test, alpha blend and z-write. glTF
+    /// takes one alpha mode, so the exporter draws it twice - a MASK pass that
+    /// writes depth and a BLEND pass for the feathered edge. Cut-out alone spiked
+    /// the strand tips; blend alone lost the depth write and let distant hair draw
+    /// over nearer hair.
+    #[test]
+    fn hair_render_state_asks_for_two_passes() {
+        // The real hair material's bits: alpha test + blend + z-write.
+        let mut h = mat(base::HAIR);
+        h.render_state_bits = RS_ALPHA_TEST | RS_ALPHA_BLEND | RS_ZWRITE;
+        h.alpha_test_ref = 0.2;
+        assert!(spec(&h).wants_two_pass(), "rs={:#x}", h.render_state_bits);
+
+        // A plain lit material must not pay for a second pass.
+        assert!(!spec(&mat(base::DEFAULT)).wants_two_pass());
     }
 
     /// Without a map the render state is untouched, so an opaque material stays
