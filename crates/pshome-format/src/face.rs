@@ -129,122 +129,6 @@ pub const LAYERS: &[FaceLayer] = &[
     },
 ];
 
-/// The character creator's eyebrow (and hair) colour swatches, `COLOUR_1` and
-/// `COLOUR_2` of each `<ITEM>` in `EyebrowsColour`, identical in both genders' files.
-/// `COLOUR_1` is the dark tone and `COLOUR_2` the light one (`blue` is black and
-/// blue, `white` is grey and white).
-/// The character creator's controls, in the game's own order.
-///
-/// Taken from `0x13C53C`, which tests a name against every control with a chain
-/// of `strcmp`s; the chain order matches the order in
-/// `HUMANFEMALE_CHARACTERCUSTOMISATION.XML`. `pshome-cli preset` stores a preset's
-/// controls by this index.
-///
-/// The chain proves the set and the order, not the indexing: the FD05 table the
-/// control resolves through is sorted by hash, so a control's *slot* is its
-/// position in that ordering, not its number here. See [`FACE_SHAPE_ARGS`].
-pub const CONTROL_NAMES: &[&str] = &[
-    "HeadHeight",
-    "CraniumWidth",
-    "CraniumScale",
-    "BrowWidth",
-    "BrowHeight",
-    "BrowAngle",
-    "BrowSet",
-    "FaceDepth",
-    "FaceScale",
-    "EyesDistanceApart",
-    "EyesHeight",
-    "EyesAngle",
-    "EyesScale",
-    "CheeksWidth",
-    "CheeksHeight",
-    "EarsAngle",
-    "EarsScale",
-    "NoseWidth",
-    "NoseHeight",
-    "NoseAngle",
-    "NoseLength",
-    "JowlWidth",
-    "JowlHeight",
-    "LipsWidth",
-    "LipsHeight",
-    "LipsDepth",
-    "LipsFullness",
-    "ChinWidth",
-    "ChinHeight",
-    "ChinAngle",
-    "ChinDoubleChin",
-    "NeckThickness",
-    "NeckLength",
-    "ForeheadSlope",
-    "HeadDepth",
-    "FaceWidth",
-    "ForeheadWidth",
-    "EyeDroop",
-    "EyeOverhang",
-    "EarHeight",
-    "EarDepth",
-    "CheekFullness",
-    "CheekShape",
-    "CraniumAsymmetryX",
-    "CraniumAsymmetryY",
-    "FaceAsymmetryX",
-    "FaceAsymmetryY",
-    "EyesAsymmetryX",
-    "EyesAsymmetryY",
-    "EarsAsymmetryX",
-    "EarsAsymmetryY",
-    "LipsAsymmetryX",
-    "LipsAsymmetryY",
-    "ChinAsymmetryX",
-    "ChinAsymmetryY",
-    "NoseBrokenX",
-    "NoseBrokenY",
-    "RaceWhite",
-    "RaceEastAsian",
-    "RaceAsian",
-    "RaceBlack",
-    "EyeWrinkles",
-    "MouthWrinkles",
-    "NeckWrinkles",
-    "BrowWrinkles",
-    "EyeDarkness",
-    "BodyFatness",
-    "BodyHeight",
-    "RaceMiddleEastern",
-    "RaceLatinoHispanic",
-    "RaceNativeAmerican",
-    "RaceNativeAustralian",
-    "RaceNewAsian",
-    "Freckles",
-    "EyeShadowOpacity",
-    "EyeLinerOpacity",
-    "BlusherOpacity",
-    "LipstickOpacity",
-    "LipstickGloss",
-    "HairStyleColourX",
-    "HairStyleColourY",
-    "LipstickColourX",
-    "LipstickColourY",
-    "FacialHairColourX",
-    "FacialHairColourY",
-    "EyebrowColourX",
-    "EyebrowColourY",
-    "EyeLinerColourX",
-    "EyeLinerColourY",
-    "BlusherColourX",
-    "BlusherColourY",
-    "EyeShadowColourX",
-    "EyeShadowColourY",
-    "HairStyleColour",
-    "LipstickColour",
-    "FacialHairColour",
-    "EyebrowColour",
-    "EyeLinerColour",
-    "BlusherColour",
-    "EyeShadowColour",
-];
 
 /// The expression arguments that change the head, with what each drives.
 ///
@@ -252,10 +136,8 @@ pub const CONTROL_NAMES: &[&str] = &[
 /// keeping every argument with non-zero output - arrow, never inferred. The
 /// picker builds its sliders from this, so it only offers knobs with an effect.
 ///
-/// These are **argument** indices, not control numbers. The control named in each
-/// label was confirmed by peak displacement matching a separately measured value
-/// (see the README table); the rest are left as their morph hash because the game
-/// does not name them and the control-to-slot step is only resolved for those.
+/// These are **argument** indices, not creator control numbers. Morph hashes
+/// identify evaluator outputs; they do not establish creator-facing names.
 pub const FACE_SHAPE_ARGS: &[(u32, &str)] = &[
     (1, "04DDBE78"),
     (5, "ED16F7A8"),
@@ -268,23 +150,18 @@ pub const FACE_SHAPE_ARGS: &[(u32, &str)] = &[
     (33, "CFAF5903"),
     (34, "18529A26"),
     (35, "94AB37AA"),
-    (36, "FaceAsymmetryX"),
-    (37, "EarHeight"),
-    (38, "LipsWidth"),
+    (36, "858201BE"),
+    (37, "244F5EB6"),
+    (38, "47587E38"),
     (40, "5202F197"),
     (42, "F3430033"),
     (43, "9E2CEB7E"),
-    (68, "NeckThickness"),
+    (68, "589DCBCF"),
     (73, "814EE6A1"),
     (76, "F060712C"),
 ];
 
-/// A slider's label: the control it was confirmed against, else the mesh's own
-/// name for its morph target, else the hash.
-///
-/// Two of these were briefly mislabelled by hash when the mesh already names the
-/// target (`F3430033` is `jawout`, `9E2CEB7E` is `jawleft`), so the lookup goes
-/// through [`crate::mdl::blend::name_of`] rather than trusting the table above.
+/// A slider's label, using a known morph name where available.
 pub fn face_shape_label(arg: u32) -> String {
     let Some((_, raw)) = FACE_SHAPE_ARGS.iter().find(|(a, _)| *a == arg) else {
         return String::new();
@@ -374,9 +251,8 @@ pub fn shape_groups(sex: crate::face_eval::Sex) -> Vec<(&'static str, Vec<(u32, 
         } else {
             known.clone()
         };
-        // A morph slider is grouped as a shape control even when it also drags an
-        // accessory bone: `LipsWidth` touches `ACCESSORY_SCALE_Z`, which is
-        // incidental and once filed it under "accessory".
+        // Keep morph-producing arguments together, including arguments that also
+        // affect accessory bones.
         let fam = if !morphs.is_empty() && !known.is_empty() {
             "shape"
         } else {
@@ -394,26 +270,6 @@ pub fn shape_groups(sex: crate::face_eval::Sex) -> Vec<(&'static str, Vec<(u32, 
 mod control_tests {
     use super::*;
 
-    /// The four controls whose morph was measured twice: once from the control
-    /// side, and again here by peak displacement. Pinning them keeps the order
-    /// from drifting, since the whole indexing depends on it.
-    #[test]
-    fn verified_controls_name_their_morphs() {
-        for (control, name, arg) in [
-            (23, "LipsWidth", 38),
-            (31, "NeckThickness", 68),
-            (39, "EarHeight", 37),
-            (45, "FaceAsymmetryX", 36),
-        ] {
-            assert_eq!(CONTROL_NAMES[control], name, "control {control}");
-            let label = FACE_SHAPE_ARGS
-                .iter()
-                .find(|(a, _)| *a == arg)
-                .map(|(_, l)| *l)
-                .expect("arg present");
-            assert_eq!(label, name, "arg {arg}");
-        }
-    }
 
     /// The table must not silently lose or duplicate an argument; the picker
     /// builds one slider each.
@@ -484,16 +340,6 @@ mod control_tests {
         assert!(!is_hair_map("female01_hair_ponytight_n.dds"));
     }
 
-    #[test]
-    fn control_names_are_unique_and_ordered() {
-        assert_eq!(CONTROL_NAMES.len(), 100);
-        assert_eq!(CONTROL_NAMES[0], "HeadHeight");
-        assert_eq!(CONTROL_NAMES[57], "RaceWhite");
-        assert_eq!(CONTROL_NAMES[75], "EyeLinerOpacity");
-        assert_eq!(CONTROL_NAMES[76], "BlusherOpacity");
-        let uniq: std::collections::BTreeSet<_> = CONTROL_NAMES.iter().collect();
-        assert_eq!(uniq.len(), CONTROL_NAMES.len());
-    }
 }
 
 pub const BROW_PALETTE: &[(&str, [f32; 3], [f32; 3])] = &[

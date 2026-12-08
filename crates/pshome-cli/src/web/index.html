@@ -36,6 +36,10 @@
   .swatch[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 2px #1e2a3d}
   .colour{width:22px;height:22px;padding:0;border:1px solid var(--line);border-radius:4px;background:none;cursor:pointer}
   select{background:#101216;border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:4px 6px;font:inherit;font-size:12px}
+  #face-sliders{max-height:280px;overflow:auto;padding:6px 0}
+  .face-slider{display:grid;grid-template-columns:145px 1fr 38px;align-items:center;gap:6px;font-size:12px}
+  .face-slider input{width:100%;accent-color:var(--accent)}
+  .face-slider output{text-align:right;color:var(--muted)}
   #list{overflow:auto;flex:1;min-height:0;padding:10px}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
   .card{display:flex;flex-direction:column;gap:5px;padding:6px;border:1px solid #22262e;border-radius:8px;background:#15181d;cursor:pointer;min-width:0}
@@ -82,12 +86,13 @@
           </select>
         </label>
       </div>
-      <label class="row" id="presetrow" hidden><span>Preset clothing only</span><select id="preset"><option value="">Choose a preset</option></select></label>
+      <label class="row" id="presetrow" hidden><span>Preset</span><select id="preset"><option value="">Choose a preset</option></select></label>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Skin tone</span><div class="swatches" id="skin"></div></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyebrows</span><select id="browstyle" title="Eyebrow style"></select><div class="swatches" id="brow"></div><input type="color" class="colour" id="browc" value="#403020" title="Custom eyebrow colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyes</span><div class="swatches" id="eyes"></div><input type="color" class="colour" id="eyesc" value="#5a231b" title="Custom eye colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Body width</span><input type="range" id="width" min="-100" max="100" step="5" value="0" style="flex:1;accent-color:var(--accent)" title="thin ← → fat (double-click to reset)"><span class="meta" id="widthv" style="font-size:12px;color:var(--muted);width:38px;text-align:right">0%</span></div>
       <div class="row" id="makeupro" hidden><span class="meta" style="font-size:12px;color:var(--muted)">Makeup</span><div class="swatches" id="makeup"></div></div>
+      <details id="face-panel" hidden><summary>Face shape</summary><div id="face-sliders"></div></details>
       <div class="chips" id="slotchips"></div>
     </div>
     <div id="list"></div>
@@ -116,7 +121,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, brow_style: null, eyes: null, body_width: 0, presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [] };
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, brow_style: null, eyes: null, body_width: 0, presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [], creatorControls: [], creatorValues: new Map() };
 
 // --- viewer ---------------------------------------------------------------
 const view = $('#view');
@@ -186,6 +191,7 @@ async function load() {
     renderColours('#eyes', '#eyesc', cfg.eye_presets || [], 'eyes', cfg.eye_default);
     // The styles this body has; "normal" is the default and is sent as nothing.
     $('#browstyle').innerHTML = (cfg.brow_styles || []).map(s => `<option value="${s}"${s === cfg.brow_style_default ? ' selected' : ''}>${s}</option>`).join('');
+    renderFaceControls(cfg.creator_face_controls || []);
     state.makeupLayers = cfg.makeup || [];
     if (state.makeupLayers.length && cfg.game_dir) {
       $('#makeupro').hidden = false;
@@ -467,6 +473,58 @@ function clearPreview() {
   status.textContent = '';
 }
 
+function updateFaceControls() {
+  state.faceControls = state.creatorControls.flatMap(c => {
+    const value = state.creatorValues.get(c.id) || 0;
+    return value ? c.args.map(arg => [arg, value]) : [];
+  });
+}
+
+function renderFaceControls(controls) {
+  state.creatorControls = controls;
+  const panel = $('#face-panel');
+  panel.hidden = !controls.length;
+  const container = $('#face-sliders');
+  container.replaceChildren();
+  for (const control of controls) {
+    const label = document.createElement('label');
+    label.className = 'face-slider';
+    const name = document.createElement('span');
+    name.textContent = control.id >= 1 && control.id <= 8
+      ? `Bone structure Type ${control.id}`
+      : control.name.replace(/([a-z])([A-Z])/g, '$1 $2');
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = control.name.startsWith('Race') ? '0' : '-100';
+    input.max = '100';
+    input.step = '1';
+    input.value = '0';
+    input.dataset.control = control.id;
+    const value = document.createElement('output');
+    value.textContent = '0';
+    input.addEventListener('input', () => { value.textContent = input.value; });
+    input.addEventListener('change', () => {
+      state.creatorValues.set(control.id, Number(input.value) / 100);
+      updateFaceControls();
+      scheduleBuild(0);
+    });
+    label.append(name, input, value);
+    container.appendChild(label);
+  }
+}
+
+function applyPresetFace(values) {
+  for (const [id, value] of values) {
+    state.creatorValues.set(id, value);
+    const input = $(`#face-sliders input[data-control="${id}"]`);
+    if (input) {
+      input.value = String(value * 100);
+      input.nextElementSibling.textContent = input.value;
+    }
+  }
+  updateFaceControls();
+}
+
 async function runBuild() {
   if (building) { dirty = true; return; }
   if (!state.selected.length) { clearPreview(); return; }
@@ -523,9 +581,7 @@ $('#preset').addEventListener('change', (e) => {
   }
   state.selected = preset.clothing.map(id => state.byUuid.get(id));
   e.target.value = '';
-  // Body fatness is the one customisation value the exporter reproduces faithfully
-  // (control 9 is the same quantity as --body-width). Absent means "not in this
-  // format", which keeps the slider where the user left it.
+  applyPresetFace(preset.face_controls || []);
   // The preset's eyebrow style, already resolved against this body's own list.
   if (preset.brow_style) {
     state.brow_style = preset.brow_style === 'normal' ? null : preset.brow_style;

@@ -3,6 +3,7 @@
 //! Phase M0 of the avatar->VRM pipeline: prove that an `SK08` skeleton decodes
 //! and composes into a human-proportioned bind pose along the correct rig.
 
+mod creator_controls;
 mod game_textures;
 mod textures;
 
@@ -1059,6 +1060,9 @@ fn serve(args: &[String]) -> ExitCode {
                     "body_width": body_width,
                     "skin": skin,
                     "brow_style": brow_style,
+                    "face_controls": creator_controls::CONTROLS.iter().filter_map(|(id, _, _, _)| {
+                        preset.controls[*id].map(|v| (*id, (v / 100.0).clamp(-1.0, 1.0)))
+                    }).collect::<Vec<_>>(),
                 }));
             }
         }
@@ -1077,6 +1081,13 @@ fn serve(args: &[String]) -> ExitCode {
         // picker opens on a complete avatar instead of an empty stage.
         "defaults": catalogue::defaults_for(gender).all(),
         "preset_clothing": presets,
+        "creator_face_controls": creator_controls::CONTROLS.iter().map(|(id, name, male, female)| {
+            serde_json::json!({
+                "id": id,
+                "name": name,
+                "args": if gender == Gender::Male { *male } else { *female },
+            })
+        }).collect::<Vec<_>>(),
         // Makeup layers this build can paint, and whether their masks are
         // reachable (they live in COREDATA.BAR, so --game-dir is required).
         "makeup": pshome_format::face::MAKEUP
@@ -1121,9 +1132,6 @@ fn serve(args: &[String]) -> ExitCode {
             .map(|p| serde_json::json!({ "name": p.0, "rgb": pshome_format::eyes::swatch(p) }))
             .collect::<Vec<_>>(),
         "eye_default": "browndark",
-        // The creator's control list in the game's order; a preset stores its
-        // controls by this index.
-        "control_names": pshome_format::face::CONTROL_NAMES,
         // Every slider the evaluator responds to, grouped by menu. Enumerated
         // from the evaluator rather than from morph output: the eye menu drives
         // bones only, and a morph-only list left it out entirely.

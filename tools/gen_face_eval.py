@@ -73,7 +73,9 @@ def imm(s):
 
 
 def emu(start, end, r9, base):
-    mem, stack, reg = {}, {}, {'r9': r9}
+    # Both constructors only enter their initialization branch when r3 == 1.
+    # The prologue copies it to r30; several descriptors use that value.
+    mem, stack, reg = {}, {}, {'r9': r9, 'r3': 1}
     for a in range(start, end, 4):
         if a not in ins_txt:
             continue
@@ -85,6 +87,8 @@ def emu(start, end, r9, base):
             v = imm(p[2]) if len(p) > 2 else None
             if v is not None:
                 reg[p[0]] = ((reg.get(p[0]) or 0) | v) & 0xffffffff
+        elif op == 'mr':
+            reg[p[0]] = reg.get(p[1])
         elif op == 'li':
             v = imm(p[1])
             if v is not None:

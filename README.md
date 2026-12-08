@@ -1115,44 +1115,27 @@ what exposed this: they tint the whole head.
 
 ### Face shape
 
-The creator's own control list is in the game: `0x13C53C` tests a name against
-every control with a chain of `strcmp`s, and that order matches the
-`HUMANFEMALE_CHARACTERCUSTOMISATION.XML` menus. It is 100 entries: 60 bone
-structure and face grid axes, then the eight races, skin features, body shape and
-the colour swatches. `face::CONTROL_NAMES` holds it; `pshome-cli preset` stores a
-preset's controls by this index.
+The creator's grid labels are in `HUMANFEMALE_CHARACTERCUSTOMISATION.XML`.
+The ELF function at `0x13C53C` assigns explicit control indices; its string
+comparison order is not the control-index order.
 
 The user-facing names the grid axes belong to - "Skull Width and Height" is
 `HeadWidth`/`HeadHeight`, "Cranium Width and Scale" is
 `CraniumWidth`/`CraniumScale`, and so on - come from that XML's `ITEM_GRID`
 blocks.
 
-The FaceShape knobs work, via a three-step chain. Each step was verified by
-running it, not inferred:
-
-```
-control 23 --FD05 slot 16--> expression argument 38 --> morph 0x47587E38
-```
-
-1. `0x135308` gives each control a rig-handle hash; the hash is found in the
-   head's FD05 table, giving a slot (control 23 -> slot 16).
-2. The expression set's type-0 arguments index that same slot space, so the
-   argument whose index equals the slot is the one that carries the control.
-3. That argument feeds a formula whose type-3 output is a morph target hash,
-   which is a real blend target on the head mesh.
-
-Confirmed controls, with the displacement measured on the exported head:
-
-| control | morph target(s) | vertices moved | peak |
-|---|---|---|---|
-| 23 | `47587E38` | 976 | 15.0 mm |
-| 45 | `858201BE` | 1068 | 17.4 mm |
-| 39 | `244F5EB6` | 1083 | 22.0 mm |
-| 31 | `589DCBCF` | 142 | 8.4 mm |
-
-Eight of the thirty knobs resolve this way. The rest drive joint channels that
-the expression set takes as type-1/2/6 arguments; those reach the skeleton
-rather than a morph, and the exporter now applies them.
+The settings constructor at `0x135308` assigns rig-handle hashes and axis
+flags to control indices. The expression set references the same handles.
+For the female set, Eyes Spacing / Height map to arguments 150 / 149, Eyes
+Angle / Size to 152 / 151, and Lips Width / Height to 124 / 123. The picker
+exposes the recovered creator controls for both bodies and applies mapped
+face values from presets. The female `RaceNewAsian` handle aliases arguments
+40 and 41, so both receive the same input.
+The descriptor extractor must preserve the constructor's initialization
+register: both constructors enter the initialization branch with `r3 = 1`
+and copy it to `r30`. Treating `mr` as a no-op incorrectly recorded both male
+Lips Depth / Fullness descriptors as component 0. The corrected descriptors
+select separate components.
 
 The mapping was the whole difficulty. A joint argument selects a 12-byte record
 `{handle, -1, orient}` from `exprset+0x14/0x1c/0x44`; that handle is `~CRC32` of
@@ -1181,24 +1164,14 @@ The FD05 table is sorted by hash - it is the binary-search index the control
 resolves through - so a control's slot is its position in that ordering, not its
 control number. That is why the numbering appears shuffled.
 
-The picker offers the 20 arguments that actually change the head, listed in
-`face::FACE_SHAPE_ARGS` and served in `/config` as `face_shape`.
+`/config` also exposes evaluator arguments in `face_groups`, grouped by the
+bones they affect. These groups are diagnostic, not creator menus; the picker
+instead uses `creator_face_controls`, derived from the verified handle and axis
+mappings.
 
-That list was built from morph output, which hid a whole menu: the eye sliders
-("Spacing and Height", "Angle and Size", "Symmetry and Squint", "Droop and
-Overhang") drive bones only. 110 arguments have an effect in total, but only 20
-of them produce a morph, so the picker had **no eye controls** until that was
-noticed. Rather than patch that one menu, the list is now enumerated from the evaluator
-itself: `FaceEval::effects` runs every argument at 1.0 and records what moves,
-and `face::shape_groups` files each one under its menu by the bones its channels
-name. The result is 86 sliders in 15 groups - head, eyes, brow, nose, ears,
-mouth, chin, cheeks, jowls, jaw, neck, face, shape, accessory - served in
-`/config` as `face_groups`, and a test fails if any menu goes missing again.
-
-What separates the eye sliders is the per-eye direction: `150` moves the sockets
-apart along X, `152` counter-rotates about Z (squint), `153` rotates both the same
-way (droop), `154` counter-rotates (angle). Several drive the eyeballs
-themselves, all 386 vertices of each.
+The female creator's eye axes resolve as follows: spacing 150, height 149,
+angle 152, size 151, droop 154 and overhang 153. These are expression argument
+indices, not creator-control numbers.
 
 The second argument block (342 and up) repeats the shape knobs at a fraction of
 their range - identical morph targets, smaller peaks - so it is left out rather
