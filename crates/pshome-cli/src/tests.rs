@@ -115,12 +115,21 @@ use super::*;
         assert_eq!(l.face, vec![(41, -0.5), (1, -1.0)]);
     }
 
-    /// Expressions are two-sided and the usable range is -1..1, so anything
-    /// outside it is a typo rather than a clamp the game would have applied.
+    /// Values are the creator's own units, not normalised: a face-shape grid axis
+    /// is authored -50..50 and a race weight 0..100, so 30 is a legal input. Only
+    /// something far outside any control's range is a typo.
+    #[test]
+    fn face_flag_accepts_creator_units() {
+        let mut l = textures::Look::default();
+        l.take("--face", Some(&"41=-25,106=50".to_string())).unwrap();
+        assert_eq!(l.face, vec![(41, -25.0), (106, 50.0)]);
+    }
+
     #[test]
     fn face_flag_rejects_out_of_range_and_malformed() {
         let mut l = textures::Look::default();
-        assert!(l.take("--face", Some(&"41=-2".to_string())).is_err());
+        assert!(l.take("--face", Some(&"41=500".to_string())).is_err());
+        assert!(l.take("--face", Some(&"41=NaN".to_string())).is_err());
         assert!(l.take("--face", Some(&"41".to_string())).is_err());
         assert!(l.take("--face", Some(&"x=1".to_string())).is_err());
     }

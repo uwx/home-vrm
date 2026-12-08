@@ -476,7 +476,12 @@ function clearPreview() {
 function updateFaceControls() {
   state.faceControls = state.creatorControls.flatMap(c => {
     const value = state.creatorValues.get(c.id) || 0;
-    return value ? c.args.map(arg => [arg, value]) : [];
+    if (!value) return [];
+    // Race sliders are weights: the expression saturates at 1.0, so 0..100 in
+    // the menu is a percentage of full race. The shape grid passes its value
+    // through unchanged.
+    const scale = c.name.startsWith('Race') ? 0.01 : 1;
+    return c.args.map(arg => [arg, value * scale]);
   });
 }
 
@@ -495,8 +500,9 @@ function renderFaceControls(controls) {
       : control.name.replace(/([a-z])([A-Z])/g, '$1 $2');
     const input = document.createElement('input');
     input.type = 'range';
-    input.min = control.name.startsWith('Race') ? '0' : '-100';
-    input.max = '100';
+    const isRace = control.name.startsWith('Race');
+    input.min = isRace ? '0' : '-50';
+    input.max = isRace ? '100' : '50';
     input.step = '1';
     input.value = '0';
     input.dataset.control = control.id;
@@ -504,7 +510,11 @@ function renderFaceControls(controls) {
     value.textContent = '0';
     input.addEventListener('input', () => { value.textContent = input.value; });
     input.addEventListener('change', () => {
-      state.creatorValues.set(control.id, Number(input.value) / 100);
+      // Both slider families send menu units and nothing else: the compiled
+      // formula applies its own constant (head width is `1 + v/35`), and a race
+      // weight saturates at 1.0 on its own. The only conversion is for race
+      // sliders, whose 0..100 menu scale is a percentage of full weight.
+      state.creatorValues.set(control.id, Number(input.value));
       updateFaceControls();
       scheduleBuild(0);
     });
@@ -518,7 +528,7 @@ function applyPresetFace(values) {
     state.creatorValues.set(id, value);
     const input = $(`#face-sliders input[data-control="${id}"]`);
     if (input) {
-      input.value = String(value * 100);
+      input.value = String(value);
       input.nextElementSibling.textContent = input.value;
     }
   }

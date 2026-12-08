@@ -118,7 +118,11 @@ impl Look {
                 self.makeup = out;
             }
             "--face" => {
-                // `CONTROL=VALUE` pairs, comma separated, in the game's -1..1 units.
+                // `CONTROL=VALUE` pairs, comma separated, in the creator's own
+                // units. A face-shape grid axis is authored -50..50 and a race
+                // weight 0..100; the game only rescales the colour controls
+                // (0x8A145C multiplies them by 0.01), so these are passed through
+                // as given. The bound is generous rather than a claim of range.
                 let s = v.ok_or("--face expects CONTROL=VALUE[,CONTROL=VALUE]")?;
                 let mut out = Vec::new();
                 for pair in s.split(',').filter(|p| !p.is_empty()) {
@@ -127,8 +131,8 @@ impl Look {
                         .ok_or_else(|| format!("--face expects CONTROL=VALUE, got {pair:?}"))?;
                     let k: usize = k.trim().parse().map_err(|_| format!("bad control {k:?}"))?;
                     let val: f32 = val.trim().parse().map_err(|_| format!("bad value in {pair:?}"))?;
-                    if !(-1.0..=1.0).contains(&val) {
-                        return Err(format!("--face value {val} is outside -1..1"));
+                    if !val.is_finite() || !(-200.0..=200.0).contains(&val) {
+                        return Err(format!("--face value {val} is outside -200..200"));
                     }
                     out.push((k, val));
                 }

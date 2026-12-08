@@ -1060,8 +1060,14 @@ fn serve(args: &[String]) -> ExitCode {
                     "body_width": body_width,
                     "skin": skin,
                     "brow_style": brow_style,
+                    // The creator stores these at twice the menu scale: the XML
+                    // authors each axis as -50..50 while presets carry -100..100.
+                    // Halve so the picker slider and the evaluator see menu units,
+                    // which the compiled formula takes raw (head width is
+                    // `1 + v/35`, and feeding it the doubled value blows the head
+                    // up to 698 mm).
                     "face_controls": creator_controls::CONTROLS.iter().filter_map(|(id, _, _, _)| {
-                        preset.controls[*id].map(|v| (*id, (v / 100.0).clamp(-1.0, 1.0)))
+                        preset.controls[*id].map(|v| (*id, v / 2.0))
                     }).collect::<Vec<_>>(),
                 }));
             }
@@ -2391,6 +2397,9 @@ fn assemble_and_export(
         let sex = look.face_sex;
         let mut eval = pshome_format::face_eval::FaceEval::new(sex);
         for &(k, v) in &look.face {
+            // Values are menu units and go in as given: each compiled formula
+            // applies its own constant (head width is `1 + v/35`). Converting
+            // here as well double-applied it and flattened the knob.
             eval.set_scalar(k, v);
         }
         eval.evaluate(sex);
