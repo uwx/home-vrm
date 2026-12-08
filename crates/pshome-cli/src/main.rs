@@ -1060,14 +1060,12 @@ fn serve(args: &[String]) -> ExitCode {
                     "body_width": body_width,
                     "skin": skin,
                     "brow_style": brow_style,
-                    // The creator stores these at twice the menu scale: the XML
-                    // authors each axis as -50..50 while presets carry -100..100.
-                    // Halve so the picker slider and the evaluator see menu units,
-                    // which the compiled formula takes raw (head width is
-                    // `1 + v/35`, and feeding it the doubled value blows the head
-                    // up to 698 mm).
+                    // Presets are stored on the menu's -100..100 scale, and the
+                    // expression set takes -1..1: every formula's own constant is
+                    // authored for unit input (head width is `1 + v/35`, so v=1 is
+                    // +3%). Dividing by 100 restores units.
                     "face_controls": creator_controls::CONTROLS.iter().filter_map(|(id, _, _, _)| {
-                        preset.controls[*id].map(|v| (*id, v / 2.0))
+                        preset.controls[*id].map(|v| (*id, v / 100.0))
                     }).collect::<Vec<_>>(),
                 }));
             }

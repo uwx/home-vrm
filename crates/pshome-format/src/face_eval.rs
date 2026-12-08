@@ -750,6 +750,46 @@ mod tests {
         assert!(!found.is_empty(), "no argument drove a joint channel");
     }
 
+    fn f_args_len(sex: Sex) -> usize {
+        FaceEval::new(sex).args().len()
+    }
+
+    /// The argument range is -1..1, and every formula is authored for it.
+    ///
+    /// This is easy to get wrong in both directions and was: dividing presets by
+    /// 1000-ish made every knob invisible, and feeding the menu value raw made a
+    /// head 698 mm wide and an eyeball 11x. Pinned here so a future "unit fix"
+    /// has to argue with a test rather than with memory.
+    #[test]
+    fn unit_inputs_produce_small_plausible_changes() {
+        let sex = Sex::Female;
+        let rig = crate::rig::Rig::for_avatar_id(0x8B2A7276).expect("head rig");
+        // Head width at +1 is 1 + 1/35 = 1.0286, i.e. a 3% change, not 3x.
+        let mut f = FaceEval::new(sex);
+        f.set_scalar(86, 1.0);
+        f.evaluate(sex);
+        let scale: Vec<f32> = f
+            .joint_channels_named(sex, &rig)
+            .iter()
+            .filter(|(k, _, _, _)| *k == ArgKind::Scale)
+            .map(|(_, _, _, v)| *v)
+            .collect();
+        assert!(!scale.is_empty(), "head width should move a scale channel");
+        for v in &scale {
+            assert!((v - 1.0286).abs() < 1e-3, "head width at +1 gave {v}");
+        }
+        // Whatever the formulas do, a unit input must not multiply geometry by
+        // an order of magnitude: that was the 11x eyeball and the 698 mm head.
+        for arg in 0..f_args_len(sex) {
+            let mut g = FaceEval::new(sex);
+            g.set_scalar(arg, 1.0);
+            g.evaluate(sex);
+            for (_, _, _, v) in g.joint_channels_named(sex, &rig) {
+                assert!(v.abs() < 60.0, "arg {arg} at +1 produced {v}");
+            }
+        }
+    }
+
     /// A joint channel names its bone by `~CRC32` handle, not by record index.
     /// Getting that wrong silently animates the wrong bone, so pin the two that
     /// are easiest to check by eye: the jaw pivot and the tongue.

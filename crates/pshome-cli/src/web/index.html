@@ -474,13 +474,14 @@ function clearPreview() {
 }
 
 function updateFaceControls() {
+  // The expression set takes -1..1; the slider shows the creator's menu units.
+  // Every formula is authored for unit input (head width `1 + v/35`: v=1 is +3%,
+  // so a menu value of 50 must arrive as 1.0). Race weights are the exception -
+  // they are already a 0..1 blend and saturate on their own, so 100 is full.
   state.faceControls = state.creatorControls.flatMap(c => {
     const value = state.creatorValues.get(c.id) || 0;
     if (!value) return [];
-    // Race sliders are weights: the expression saturates at 1.0, so 0..100 in
-    // the menu is a percentage of full race. The shape grid passes its value
-    // through unchanged.
-    const scale = c.name.startsWith('Race') ? 0.01 : 1;
+    const scale = c.name.startsWith('Race') ? 0.01 : 0.02;
     return c.args.map(arg => [arg, value * scale]);
   });
 }
