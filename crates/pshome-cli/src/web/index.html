@@ -474,15 +474,13 @@ function clearPreview() {
 }
 
 function updateFaceControls() {
-  // The expression set takes -1..1; the slider shows the creator's menu units.
-  // Every formula is authored for unit input (head width `1 + v/35`: v=1 is +3%,
-  // so a menu value of 50 must arrive as 1.0). Race weights are the exception -
-  // they are already a 0..1 blend and saturate on their own, so 100 is full.
+  // One coordinate space for everything: the creator's -100..100, divided by 100
+  // to the expression set's -1..1. Every formula saturates at unit input, so this
+  // gives each slider its full authored travel and no dead zone past the end.
   state.faceControls = state.creatorControls.flatMap(c => {
     const value = state.creatorValues.get(c.id) || 0;
     if (!value) return [];
-    const scale = c.name.startsWith('Race') ? 0.01 : 0.02;
-    return c.args.map(arg => [arg, value * scale]);
+    return c.args.map(arg => [arg, value / 100]);
   });
 }
 
@@ -502,8 +500,13 @@ function renderFaceControls(controls) {
     const input = document.createElement('input');
     input.type = 'range';
     const isRace = control.name.startsWith('Race');
-    input.min = isRace ? '0' : '-50';
-    input.max = isRace ? '100' : '50';
+    // The creator's coordinate space is -100..100 for every axis (presets store
+    // that range, and it is also the menu's own scale). One divide by 100 turns
+    // it into the expression set's -1..1, at which point each control is at its
+    // full authored travel - the compiled formulas saturate there, so anything
+    // larger is wasted slider.
+    input.min = isRace ? '0' : '-100';
+    input.max = '100';
     input.step = '1';
     input.value = '0';
     input.dataset.control = control.id;

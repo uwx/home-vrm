@@ -1169,6 +1169,16 @@ bones they affect. These groups are diagnostic, not creator menus; the picker
 instead uses `creator_face_controls`, derived from the verified handle and axis
 mappings.
 
+**The creator's coordinate space is -100..100, and the expression set takes -1..1.**
+One divide by 100 bridges them, and it is the only conversion: the XML authors no
+slider limits (only a `RANDOMISE_MIN/MAX` of -50..50, which is the "randomise"
+button's range, not the slider's), while presets store values across the full
+-100..100 - 38 shape controls hit +/-100 in the presets. The compiled formulas
+saturate at unit input, so -1..1 is exactly full travel and anything past it is a
+slider with a dead end. Measured progression for three controls, menu 25/50/75/100:
+head width 0.6/1.3/1.9/2.6 mm, eye scale 0.7/1.5/2.2/2.9 mm, race weight
+5.5/10.9/16.4/21.9 mm - all smooth and monotonic, with no cliff.
+
 **The expression set takes -1..1, not menu units.** Each compiled formula is
 authored for that range - head width is `1 + v/35`, eye scale `1 + v/7` - so a
 menu value of 50 must arrive as 1.0. Feeding menu units straight in put the
