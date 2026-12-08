@@ -11,7 +11,7 @@ use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use pshome_format::{agf, alpha, dds, eyes, face, png, skin};
+use pshome_format::{eyes, face, skin};
 
 /// The options that change the avatar's look: skin tone, brow and iris colour,
 /// body width.
@@ -230,139 +230,53 @@ impl Index {
             .path_for(name)
             .and_then(|p| std::fs::read(p).ok())
             .or_else(|| self.game_bytes(name))?;
-        let mut img = dds::parse(&bytes).ok()?;
-        if let Some(male) = skin::tone_target(name) {
-            skin::tint(&mut img.rgba, skin::factor(male, self.look.skin));
-        }
-        if let (Some(colour), true) = (self.look.eyes, eyes::is_iris_map(name)) {
-            eyes::recolour(&mut img.rgba, img.width as usize, img.height as usize, colour);
-        }
-        // Hair is a neutral grey fibre atlas: the swatch supplies the colour and
-        // the atlas keeps the shading, so this multiplies. Untinted it renders
-        // grey, which is what it did before --hair existed.
-        if let (Some(colour), true) = (self.look.hair, face::is_hair_map(name)) {
-            face::tint_hair(&mut img.rgba, colour);
-        }
-        if let Some(layer) = face::layer_for(name) {
-            // A style the body does not have (Monobrow on the female, Drawn on the
-            // male) is not an error in the file, only for this body: warn and keep
-            // the default rather than failing the whole build.
-            let male = layer.skin.starts_with("male");
-            let part = match self.look.brow_style {
-                Some(p) if face::brow_style_exists(p, male) => p,
-                Some(p) => {
-                    // The head map is resolved once per material that names it.
-                    if !self.warned_style.replace(true) {
-                        eprintln!(
-                            "warning: this body has no {p:?} eyebrows (it has {:?}); using the default",
-                            face::brow_styles_for(male)
-                        );
-                    }
-                    "medium"
-                }
-                None => "medium",
-            };
-            let style = face::style_agf(layer, part);
-            // The masks ship by full path under the body's head/texgen; a bare
-            // file name can only match a loose file (the depot tree), never an
-            // archive entry, so build the real paths and try those too.
-            let mut candidates: Vec<String> = Vec::new();
-            for g in ["male", "female"] {
-                candidates.push(format!("characters_v2/{g}/{g}01/head/texgen/{style}"));
-            }
-            candidates.push(format!("characters_v2/generic/generic_01/head/textures/{style}"));
-            candidates.push(style.clone());
-            let mask = candidates.iter().find_map(|p| {
-                self.path_for(p)
+        let alpha_bytes = alpha.and_then(|a| {
+            self.path_for(a)
+                .and_then(|p| std::fs::read(p).ok())
+                .or_else(|| self.game_bytes(a))
+        });
+        // The painting steps live in the format crate so the wasm bundle applies
+        // exactly the same ones; only the lookups are ours.
+        let mask = |style: &str| -> Option<Vec<u8>> {
+            pshome_format::paint::brow_mask_paths(style).into_iter().find_map(|p| {
+                self.path_for(&p)
                     .and_then(|q| std::fs::read(q).ok())
-                    .or_else(|| self.game_bytes(p))
-                    .and_then(|b| agf::parse(&b).ok())
-            });
-            match mask {
-                Some(mask) => {
-                    let colour = self.look.brow.unwrap_or(layer.colour);
-                    face::composite(&mut img.rgba, img.width as usize, img.height as usize, &mask, colour, layer.opacity);
-                }
-                // A missing mask used to leave the head bare with no hint that the
-                // style was ignored, which reads as "the style does nothing".
-                None => {
-                    if !self.warned_style.replace(true) {
-                        eprintln!(
-                            "warning: eyebrow mask {style} not found (it ships inside the rig \
-                             archive, not the game install); eyebrows left unpainted"
-                        );
-                    }
-                }
-            }
-        }
-        // Makeup goes on the head map only, and after the brows so a strong
-        // eyeshadow does not tint them.
-        if face::is_head_map(name) {
-            for &(layer, strength) in &self.look.makeup {
-                let Some(m) = face::makeup_named(layer) else { continue };
-                let mask = self
-                    .game_bytes_key(m.hash, "COREDATA.BAR")
-                    .and_then(|b| agf::parse(&b).ok());
-                let Some(mask) = mask else {
-                    if !self.warned_style.replace(true) {
-                        eprintln!("warning: makeup mask {layer} is not in the archives; skipping");
-                    }
-                    continue;
-                };
-                face::composite_channel(
-                    &mut img.rgba,
-                    img.width as usize,
-                    img.height as usize,
-                    &mask,
-                    m.channel,
-                    m.colour,
-                    strength,
-                );
-            }
-        }
-        if let Some(map) = alpha
-            .and_then(|a| {
-                self.path_for(a)
-                    .and_then(|p| std::fs::read(p).ok())
-                    .or_else(|| self.game_bytes(a))
+                    .or_else(|| self.game_bytes(&p))
             })
-            .and_then(|b| dds::parse(&b).ok())
-        {
-            if std::env::var_os("PSHOME_ALPHA_DEBUG").is_some() {
-                eprintln!("ALPHA applied to {name}");
-            }
-            alpha::apply_map(
-                &mut img.rgba,
-                img.width as usize,
-                img.height as usize,
-                &map.rgba,
-                map.width as usize,
-                map.height as usize,
-            );
-        }
-        // PNG encoding is the build's dominant cost - a 512x512 map deflates for
-        // 125-300 ms and cannot be made much faster - and a slider change only
-        // alters a few textures, so the rest are re-encoded identically every
-        // time. Key the finished PNG by a hash of the decoded pixels plus the
-        // look settings that fed them: identical pixels are identical output.
-        let key = {
-            let mut h = 0xcbf2_9ce4_8422_2325u64;
-            for b in &img.rgba {
-                h ^= *b as u64;
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-            h ^= ((img.width as u64) << 32) | img.height as u64;
-            h
         };
-        let dir = std::env::temp_dir().join("pshome-png-cache");
-        let path = dir.join(format!("{key:016x}.png"));
-        if let Ok(png) = std::fs::read(&path) {
-            return Some(png);
+        let makeup = |hash: u32| self.game_bytes_key(hash, "COREDATA.BAR");
+        let paint = self.paint_settings();
+        let out = pshome_format::paint::texture(
+            name,
+            &bytes,
+            alpha_bytes.as_deref(),
+            &paint,
+            &mask,
+            &makeup,
+        )?;
+        match out {
+            pshome_format::paint::Painted::Plain(png) => Some(png),
+            pshome_format::paint::Painted::Repainted(png, warnings) => {
+                for w in warnings {
+                    if !self.warned_style.replace(true) {
+                        eprintln!("warning: {w}");
+                    }
+                }
+                Some(png)
+            }
         }
-        let out = png::encode_rgba(img.width, img.height, &img.rgba);
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(&path, &out);
-        Some(out)
+    }
+
+    /// The look, in the format crate's terms.
+    fn paint_settings(&self) -> pshome_format::paint::Paint {
+        pshome_format::paint::Paint {
+            skin: self.look.skin,
+            brow: self.look.brow,
+            hair: self.look.hair,
+            brow_style: self.look.brow_style,
+            eyes: self.look.eyes,
+            makeup: self.look.makeup.clone(),
+        }
     }
 
     /// Lower-case file name -> path, built on the first miss. When two roots hold

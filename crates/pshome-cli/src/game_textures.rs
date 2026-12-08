@@ -12,7 +12,7 @@
 //! already carry the full path.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pshome_format::bar::Bar;
 

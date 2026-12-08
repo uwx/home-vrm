@@ -1,0 +1,109 @@
+//! Where an asset's bytes come from.
+//!
+//! The build used to reach every input through `std::fs` and `PathBuf`. That is
+//! fine for the CLI but impossible in a browser, where the same bytes arrive from
+//! `fetch` and an unpacked depot archive lives in memory rather than on disk.
+//!
+//! [`Source`] is the whole of what the export path needs: given a game-relative
+//! path, hand back a tree of files. Everything else - MDL, DDS, AGF, TEXGEN, BAR
+//! parsing and the glTF writer - is already pure and takes `&[u8]`.
+//!
+//! Two implementations exist: [`crate::depot::FsSource`] for the native CLI and a
+//! HashMap-backed one in `pshome-wasm` for the browser bundle.
+
+use std::collections::HashMap;
+
+/// A virtual file tree keyed by game-relative path.
+///
+/// Paths are stored with forward slashes and no leading slash, but lookup
+/// normalises, so a model asking for `\characters_v2\head\a.dds` finds
+/// `characters_v2/head/a.dds`. Matching is case-insensitive because the depot
+/// uses upper case while the MDLs use lower.
+pub struct Tree {
+    files: HashMap<String, Vec<u8>>,
+}
+
+fn norm(p: &str) -> String {
+    p.trim_start_matches(['/', '\\'])
+        .replace('\\', "/")
+        .to_ascii_lowercase()
+}
+
+impl Tree {
+    pub fn new() -> Self {
+        Self { files: HashMap::new() }
+    }
+
+    pub fn insert(&mut self, path: impl AsRef<str>, bytes: Vec<u8>) {
+        self.files.insert(norm(path.as_ref()), bytes);
+    }
+
+    pub fn get(&self, path: &str) -> Option<&[u8]> {
+        self.files.get(&norm(path)).map(Vec::as_slice)
+    }
+
+    /// The single file whose name (last path segment) matches, if exactly one does.
+    ///
+    /// MDLs name shared textures by a path the archive does not reproduce, so a
+    /// bare-name fallback is needed - but only when it is unambiguous, because
+    /// guessing between two same-named files paints the wrong map.
+    pub fn get_by_name(&self, name: &str) -> Option<&[u8]> {
+        let want = norm(name);
+        let base = want.rsplit('/').next().unwrap_or(&want);
+        let mut hit = None;
+        for (k, v) in &self.files {
+            if k.rsplit('/').next() == Some(base) {
+                if hit.is_some() {
+                    return None;
+                }
+                hit = Some(v.as_slice());
+            }
+        }
+        hit
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = &String> {
+        self.files.keys()
+    }
+}
+
+impl Default for Tree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_normalise_across_separators_and_case() {
+        let mut t = Tree::new();
+        t.insert(r"CHARACTERS_V2\MALE\A.DDS", b"x".to_vec());
+        assert_eq!(t.get("characters_v2/male/a.dds"), Some(&b"x"[..]));
+        assert_eq!(t.get("/characters_v2/male/A.DDS"), Some(&b"x"[..]));
+        assert_eq!(t.get("characters_v2/male/missing.dds"), None);
+    }
+
+    #[test]
+    fn a_bare_name_resolves_only_when_unique() {
+        let mut t = Tree::new();
+        t.insert("a/x.dds", b"1".to_vec());
+        assert_eq!(t.get_by_name("x.dds"), Some(&b"1"[..]));
+        // A second file with the same leaf name makes the bare lookup ambiguous,
+        // and returning either one would be a guess.
+        t.insert("b/x.dds", b"2".to_vec());
+        assert_eq!(t.get_by_name("x.dds"), None);
+        // The full path still works.
+        assert_eq!(t.get("a/x.dds"), Some(&b"1"[..]));
+    }
+}

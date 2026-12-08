@@ -733,8 +733,12 @@ fn export_vrm(args: &[String]) -> ExitCode {
 }
 
 /// Shared tail of `vrm` and `outfit`: T-pose, textures, VRM extension, write.
+///
+/// The steps live in `pshome_format::export` so the wasm bundle runs the same
+/// code; this wraps them with the filesystem-side texture lookup and the CLI's
+/// reporting.
 fn finish_export(
-    mut m: mdl::Mdl,
+    m: mdl::Mdl,
     sk: skn::Skeleton,
     rig: &'static Rig,
     out: &std::path::Path,
@@ -743,192 +747,79 @@ fn finish_export(
     name: Option<String>,
     do_tpose: bool,
     pivot: tpose::Pivot,
-    mut look: textures::Look,
+    look: textures::Look,
     game_dir: Option<PathBuf>,
 ) -> ExitCode {
-    // VRM fixes the humanoid parent-child relationships. Failing here beats
-    // shipping a file Unity silently refuses to rig.
-    let violations = vrm::validate_hierarchy(rig);
-    if !violations.is_empty() {
-        eprintln!("error: humanoid hierarchy violates VRMC_vrm:");
-        for v in violations {
-            eprintln!("  {v}");
-        }
-        return ExitCode::FAILURE;
-    }
-
-    // A-pose -> T-pose, rebaking the mesh through its existing skin weights.
-    //
-    // When raising about the arm joint, first move the deltoid weights off the
-    // clavicle. Rotating the clavicle instead would "work" but lifts the arm
-    // 11 cm, because its root sits at the sternum (x 0.017 vs the joint at
-    // 0.156).
-    if do_tpose && pivot == tpose::Pivot::UpperArm {
-        let n = tpose::repair_arm_weights(&mut m, rig);
-        println!("weights   moved the deltoid off the clavicle on {n} vertices");
-    }
-    let (final_sk, final_pose, angles) = if do_tpose {
-        match tpose::to_t_pose_with(&sk, rig, pivot) {
-            Some(t) => {
-                let angles = (t.left_angle_deg, t.right_angle_deg);
-                m = t.rebake_mdl(&m);
-                (t.skeleton, t.pose, angles)
-            }
-            None => {
-                eprintln!("error: could not compute a T-pose for this rig");
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        (sk.clone(), Pose::compose(&sk, rig), (0.0, 0.0))
-    };
-
-    // Texture roots: an explicit corpus wins, otherwise search every item root.
-    // Depot items each carry their own asset tree, so a path may live in any of
-    // them.
-    // Every root is searched: the head maps and the eyebrow masks ship in
-    // different archives, and a single explicit corpus cannot hold both.
     let search: Vec<PathBuf> = if roots.is_empty() {
         corpus.into_iter().collect()
     } else {
         roots
     };
-    let hit = std::cell::Cell::new(0usize);
-    let missing_names = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
-    // PNG encoding dominates a build: a 512x512 map costs 125-300 ms because the
-    // whole thing is deflated. Several materials name the same texture (the eye
-    // and teeth maps appear twice), and the glTF builder's own cache cannot help
-    // because it only sees the finished bytes. Memoising here turns each distinct
-    // texture into one encode per build.
-    let encoded: std::cell::RefCell<std::collections::HashMap<(String, Option<String>), Vec<u8>>> =
-        Default::default();
-    let mut index = textures::Index::new(search.clone()).with_look(look);
+    let mut index = textures::Index::new(search.clone()).with_look(look.clone());
     if let Some(dir) = &game_dir {
         index = index.with_game_dir(dir);
     }
+    let encoded: std::cell::RefCell<std::collections::HashMap<(String, Option<String>), Vec<u8>>> =
+        Default::default();
     let resolve = |n: &str, a: Option<&str>| -> Option<Vec<u8>> {
-        // An alpha map that cannot be found leaves the hair a solid block of the
-        // colour map's grey fill, so it is reported like any other missing texture.
-        if let Some(a) = a {
-            if !index.is_empty() && index.path_for(a).is_none() {
-                missing_names.borrow_mut().insert(pshome_format::shared::basename(a));
-            }
-        }
         let key = (n.to_string(), a.map(str::to_string));
-        if let Some(png) = encoded.borrow().get(&key) {
-            hit.set(hit.get() + 1);
-            return Some(png.clone());
+        if let Some(p) = encoded.borrow().get(&key) {
+            return Some(p.clone());
         }
-        match index.resolve(n, a) {
-            Some(png) => {
-                encoded.borrow_mut().insert(key, png.clone());
-                hit.set(hit.get() + 1);
-                Some(png)
-            }
-            None => {
-                if !index.is_empty() {
-                    missing_names
-                        .borrow_mut()
-                        .insert(pshome_format::shared::basename(n));
-                }
-                None
-            }
+        let png = index.resolve(n, a);
+        if let Some(p) = &png {
+            encoded.borrow_mut().insert(key, p.clone());
+        }
+        png
+    };
+    let sex = match rig.gender {
+        Gender::Male => pshome_format::face_eval::Sex::Male,
+        Gender::Female => pshome_format::face_eval::Sex::Female,
+    };
+    let name = name.or_else(|| {
+        search
+            .first()
+            .and_then(|d| d.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+    });
+    let exported = match pshome_format::export::run(pshome_format::export::Input {
+        models: vec![m],
+        skeleton: sk,
+        rig,
+        head_skeleton: None,
+        texture: &resolve,
+        name,
+        tpose: do_tpose,
+        pivot,
+        look: pshome_format::export::Look {
+            paint: pshome_format::paint::Paint {
+                skin: look.skin,
+                brow: look.brow,
+                hair: look.hair,
+                brow_style: look.brow_style,
+                eyes: look.eyes,
+                makeup: look.makeup.clone(),
+            },
+            body_width: look.body_width,
+            body_height: look.body_height,
+            face: look.face.clone(),
+            sex,
+        },
+    }) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
         }
     };
-    let resolver: Option<gltf::TextureResolver> = if search.is_empty() {
-        None
-    } else {
-        Some(&resolve as &dyn Fn(&str, Option<&str>) -> Option<Vec<u8>>)
-    };
-
-    let totals = outfit::totals(&m);
-    let mut meta = vrm::Meta::default();
-    meta.name = name
-        .or_else(|| {
-            search
-                .first()
-                .and_then(|d| d.file_name())
-                .map(|s| s.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| meta.name.clone());
-    // Live expressions: name the head's own morph targets, bind them to VRM
-    // expression presets, and let the exporter emit target accessors. Without
-    // targets this is exactly the old path.
-    // One entry per hash: elements share a target list, so collecting straight
-    // from every element would bind the same target several times.
-    let mut named: Vec<(u32, &str)> = Vec::new();
-    for t in m.elements.iter().flat_map(|e| e.blend.iter()) {
-        if let Some(name) = pshome_format::mdl::blend::name_of(t.name_hash) {
-            if !named.iter().any(|&(h, _)| h == t.name_hash) {
-                named.push((t.name_hash, name));
-            }
-        }
+    for line in &exported.log {
+        println!("{line}");
     }
-    let mut targets: Vec<u32> = Vec::new();
-    for &(h, _) in &named {
-        if !targets.contains(&h) {
-            targets.push(h);
-        }
-    }
-    let expressions = vrm::head_expressions(&named);
-    let ext = vrm::extension_json(rig, &meta);
-    let ext = if targets.is_empty() {
-        ext
-    } else {
-        match vrm::expressions_json(&expressions, 0, |h| targets.iter().position(|&t| t == h)) {
-            Some(expr) => vrm::add_expressions(&ext, &expr),
-            None => ext,
-        }
-    };
-
-    let morphs = if targets.is_empty() {
-        None
-    } else {
-        Some(gltf::Morphs::new(&targets).with_expressions(&expressions))
-    };
-    let glb = gltf::build_full_with(
-        &m,
-        Some((&final_sk, rig, &final_pose)),
-        resolver,
-        Some(&ext),
-        morphs.as_ref(),
-    );
-    if let Err(e) = std::fs::write(out, &glb) {
+    if let Err(e) = std::fs::write(out, &exported.glb) {
         eprintln!("cannot write {}: {e}", out.display());
         return ExitCode::FAILURE;
     }
-
-    let bones = vrm::human_bones(rig).len();
-    println!("wrote     {} ({} bytes)", out.display(), glb.len());
-    println!(
-        "content   {} elements, {} materials, {} verts, {} tris",
-        totals.elements, totals.materials, totals.verts, totals.tris
-    );
-    println!(
-        "vrm       VRMC_vrm 1.0, {bones} humanoid bones mapped, name {:?}",
-        meta.name
-    );
-    println!(
-        "pose      arms raised {:.1} deg / {:.1} deg (A-pose -> T-pose{})",
-        angles.0,
-        angles.1,
-        if do_tpose { "" } else { ", disabled" }
-    );
-    if search.is_empty() {
-        println!("textures  none (no asset root; pass --corpus)");
-    } else {
-        let missing = missing_names.borrow();
-        println!(
-            "textures  {} resolved, {} missing ({} root{})",
-            hit.get(),
-            missing.len(),
-            search.len(),
-            if search.len() == 1 { "" } else { "s" }
-        );
-        for n in missing.iter() {
-            println!("  missing {n}");
-        }
-    }
+    println!("wrote     {} ({} bytes)", out.display(), exported.glb.len());
     ExitCode::SUCCESS
 }
 
@@ -1174,13 +1065,6 @@ fn serve(args: &[String]) -> ExitCode {
     // The catalogue marks each item with one of two rig uuids. Verified against
     // depot models: every `Male01_*` item carries …-00000010-00000000 and every
     // `Female01_*` item …-00000010-00000001.
-    let gender_rig: Option<String> = Some(
-        match gender {
-            Gender::Female => "00000000-00000000-00000010-00000001",
-            Gender::Male => "00000000-00000000-00000010-00000000",
-        }
-        .to_string(),
-    );
     let presets = if let Some(dir) = &game_dir {
         let archive = match pshome_format::bar::Bar::open(dir.join("COREDATA.BAR")) {
             Ok(archive) => archive,
@@ -2454,7 +2338,6 @@ fn export_outfit(args: &[String]) -> ExitCode {
     let mut game_dir: Option<PathBuf> = None;
     let mut skn_path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
-    let mut corpus: Option<PathBuf> = None;
     let mut name: Option<String> = None;
     let mut do_tpose = true;
     let mut head_skn_path: Option<PathBuf> = None;
@@ -2585,7 +2468,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
 /// MDL bytes come from.
 fn assemble_and_export(
     models: Vec<mdl::Mdl>,
-    mut sk: skn::Skeleton,
+    sk: skn::Skeleton,
     rig: &'static Rig,
     head_skn: Option<(Vec<u8>, String)>,
     out: PathBuf,
@@ -2594,151 +2477,90 @@ fn assemble_and_export(
     name: Option<String>,
     do_tpose: bool,
     pivot: tpose::Pivot,
-    mut look: textures::Look,
+    look: textures::Look,
     game_dir: Option<PathBuf>,
 ) -> ExitCode {
-    // Body width is baked into the bind pose, so it goes first: before the head is
-    // rebaked into body space and before the T-pose rebake reads any position.
-    let mut models = models;
-    // Body height is a skeleton scale, so it goes before anything reads a bone
-    // position: the head is rebaked into body space and the T-pose rebake reads
-    // every child offset. The meshes follow through their skin weights.
-    if look.body_height != 0.0 {
-        let s = pshome_format::body::apply_height(&mut sk, look.body_height);
-        println!("body      height {:+}% -> scale {:.4}", (look.body_height * 100.0) as i32, s);
+    // Texture roots: an explicit corpus wins, otherwise every item root. All are
+    // searched, because the head maps and the eyebrow masks ship in different
+    // archives and one corpus cannot hold both.
+    let search: Vec<PathBuf> = if roots.is_empty() {
+        corpus.into_iter().collect()
+    } else {
+        roots
+    };
+    let mut index = textures::Index::new(search.clone()).with_look(look.clone());
+    if let Some(dir) = &game_dir {
+        index = index.with_game_dir(dir);
     }
-    if look.body_width != 0.0 {
-        let weights = pshome_format::body::width_weights(look.body_width);
-        let n: usize = models.iter_mut().map(|m| pshome_format::body::apply(m, &weights)).sum();
-        println!("body      width {:+.0}% applied to {n} element(s)", look.body_width * 100.0);
-    }
-
-    // The expression set must match the body being exported. `Look` cannot know
-    // the sex when it parses `--face` and defaults to female, so a male export
-    // silently evaluated the female formulas - whose handles do not exist in the
-    // male rig, leaving every male control inert.
-    match rig.gender {
-        Gender::Male => look.face_sex = pshome_format::face_eval::Sex::Male,
-        Gender::Female => look.face_sex = pshome_format::face_eval::Sex::Female,
-    }
-
-    // Facial expressions: evaluate the game's own formulas for the chosen
-    // control values, then bake the resulting morph weights into the mesh. The
-    // weights are keyed by the same hashes the head's blend targets use.
-    if !look.face.is_empty() {
-        let sex = look.face_sex;
-        let mut eval = pshome_format::face_eval::FaceEval::new(sex);
-        for &(k, v) in &look.face {
-            // Values are menu units and go in as given: each compiled formula
-            // applies its own constant (head width is `1 + v/35`). Converting
-            // here as well double-applied it and flattened the knob.
-            eval.set_scalar(k, v);
+    let encoded: std::cell::RefCell<std::collections::HashMap<(String, Option<String>), Vec<u8>>> =
+        Default::default();
+    let resolve = |n: &str, a: Option<&str>| -> Option<Vec<u8>> {
+        let key = (n.to_string(), a.map(str::to_string));
+        if let Some(p) = encoded.borrow().get(&key) {
+            return Some(p.clone());
         }
-        eval.evaluate(sex);
-        let weights: Vec<(u32, f32)> = eval.outputs().filter(|(_, w)| *w != 0.0).collect();
-        let n: usize = models
-            .iter_mut()
-            .map(|m| pshome_format::body::apply(m, &weights))
-            .sum();
-        println!(
-            "face      {} control(s) -> {} morph weight(s), {n} element(s) changed",
-            look.face.len(),
-            weights.len()
-        );
-    }
-
-    // Head accessories live on the head aux rig; rebake them into body space and
-    // bind them to Head before merging.
-    let (head_models, body_models): (Vec<_>, Vec<_>) =
-        models.into_iter().partition(|m| pshome_format::rig::HEAD_IDS.contains(&m.skeleton_id));
-    let mut parts = body_models;
-    if !head_models.is_empty() {
-        let Some((hbytes, hlabel)) = head_skn else {
-            eprintln!(
-                "error: {} head item(s) given but no head skeleton; pass --head-skn \
-                 (e.g. ENVIRONMENTS/LOCKWOOD_STORE/CHARACTER_ANIMS/FEMALE_HEAD_BASE.SKN) \
-                 or include an item archive that ships one",
-                head_models.len()
-            );
-            return ExitCode::from(2);
-        };
-        let hrig: &'static Rig = match skn::header_id(&hbytes).ok().and_then(Rig::for_avatar_id) {
-            Some(r) if r.is_head_rig() => r,
-            _ => {
-                eprintln!("error: {hlabel} is not a head aux skeleton");
-                return ExitCode::FAILURE;
-            }
-        };
-        let mut hsk = match skn::parse_with_rig(&hbytes, hrig) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let mut face_deform: Option<(
-            pshome_format::skn::Skeleton,
-            pshome_format::skn::Skeleton,
-        )> = None;
-        // Joint-driven face shape: the evaluator's angle/translation/scale
-        // channels name bones by ~CRC32 handle, so they deform the face skeleton
-        // before it is composed and the mesh follows through its skin weights.
-        if !look.face.is_empty() {
-            let sex = look.face_sex;
-            let mut eval = pshome_format::face_eval::FaceEval::new(sex);
-            for &(k, v) in &look.face {
-                eval.set_scalar(k, v);
-            }
-            eval.evaluate(sex);
-            // Keep the pristine skeleton: the deform must be a delta against the
-            // bind pose, not a second copy of it.
-            let bind = hsk.clone();
-            let n = eval.apply_to_skeleton(&mut hsk, sex, hrig);
-            if n > 0 {
-                println!("face      {n} face bone(s) moved by joint channels");
-                face_deform = Some((bind, hsk.clone()));
-            }
+        let png = index.resolve(n, a);
+        if let Some(p) = &png {
+            encoded.borrow_mut().insert(key, p.clone());
         }
-        let body_bind = Pose::compose(&sk, rig);
-        match outfit::attach_head_deformed(
-            &head_models,
-            face_deform.as_ref().map(|(b, _)| b).unwrap_or(&hsk),
-            hrig,
-            &body_bind,
-            rig,
-            face_deform.as_ref().map(|(_, d)| d),
-        ) {
-            Ok(attached) => {
-                println!(
-                    "attached  {} head item(s) via {} ({})",
-                    head_models.len(),
-                    hrig.len(),
-                    hlabel
-                );
-                parts.push(attached);
-            }
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
+        png
+    };
 
-    let merged = match outfit::merge(&parts, rig) {
-        Ok(m) => m,
+    let sex = match rig.gender {
+        Gender::Male => pshome_format::face_eval::Sex::Male,
+        Gender::Female => pshome_format::face_eval::Sex::Female,
+    };
+    // An explicit --name wins; otherwise name the avatar after the corpus
+    // directory, which is what the picker builds have always been called.
+    let name = name.or_else(|| {
+        search
+            .first()
+            .and_then(|d| d.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+    });
+    let input = pshome_format::export::Input {
+        models,
+        skeleton: sk,
+        rig,
+        head_skeleton: head_skn.map(|(b, _)| b),
+        texture: &resolve,
+        name,
+        tpose: do_tpose,
+        pivot,
+        look: pshome_format::export::Look {
+            paint: pshome_format::paint::Paint {
+                skin: look.skin,
+                brow: look.brow,
+                hair: look.hair,
+                brow_style: look.brow_style,
+                eyes: look.eyes,
+                makeup: look.makeup.clone(),
+            },
+            body_width: look.body_width,
+            body_height: look.body_height,
+            face: look.face.clone(),
+            sex,
+        },
+    };
+    let exported = match pshome_format::export::run(input) {
+        Ok(e) => e,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
-
-    let missing = vrm::missing_required(rig);
-    if !missing.is_empty() {
-        eprintln!("error: rig is missing required VRM bones: {missing:?}");
+    for line in &exported.log {
+        println!("{line}");
+    }
+    if let Some((_, label)) = &game_dir.map(|d| (d.clone(), d.display().to_string())) {
+        let _ = label;
+    }
+    if let Err(e) = std::fs::write(&out, &exported.glb) {
+        eprintln!("cannot write {}: {e}", out.display());
         return ExitCode::FAILURE;
     }
-
-    finish_export(merged, sk, rig, &out, roots, corpus, name, do_tpose, pivot, look, game_dir)
+    println!("wrote     {} ({} bytes)", out.display(), exported.glb.len());
+    ExitCode::SUCCESS
 }
 
 fn export_glb(args: &[String]) -> ExitCode {

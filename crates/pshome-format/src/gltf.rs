@@ -643,7 +643,7 @@ pub fn build_full_with(
 
             // With an alpha map the coverage is real and the material is a cut-out
             // (see `MaterialSpec::alpha_with_map`); otherwise render state decides.
-            let mut blend_pass: Option<String> = None;
+            let blend_pass: Option<String>;
             let spec = crate::material::spec(mat);
             let alpha_mode = spec.alpha_with_map(alpha.is_some());
 
@@ -715,29 +715,6 @@ pub fn build_full_with(
                 b.materials.push(bm);
                 format!(r#","material":{bi}"#)
             });
-            // The blend pass material, when the render state both tests and
-            // blends: same textures and flags, only the alpha mode differs.
-            blend_pass = if spec.wants_two_pass() && alpha.is_some() {
-                let mut bm = String::from("{");
-                bm.push_str(&pbr);
-                if let Some(ti) = nrm {
-                    bm.push_str(&format!(r#","normalTexture":{{"index":{ti}}}"#));
-                }
-                if spec.emissive {
-                    bm.push_str(r#","emissiveFactor":[1,1,1]"#);
-                }
-                bm.push_str(r#","alphaMode":"BLEND""#);
-                if spec.double_sided {
-                    bm.push_str(r#","doubleSided":true"#);
-                }
-                if spec.unlit {
-                    bm.push_str(r#","extensions":{"KHR_materials_unlit":{}}"#);
-                }
-                bm.push('}');
-                Some(bm)
-            } else {
-                None
-            };
         }
 
         let ia = b.push_u16_indices(&tris);
