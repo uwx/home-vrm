@@ -1181,6 +1181,13 @@ within -17 %..0 % of the neutral head and the export produces 5 morph weights
 across 4 elements. Two tests pin this - head width at +1 must be 1.0286, and no
 single argument at +1 may move a channel by 60 or more.
 
+**Morph coverage.** 49 arguments produce a morph; 11 of them belong to a creator
+control (the eight races, `LipsDepth`, `LipsFullness`, `RaceNewAsian`). The other
+38 address internal bone lanes - `tongue_01`, `FACE_scale_mod`, `FACE_skull_mod`
+and so on - or are the duplicate weight-scaled block at 342+. So the creator's own
+control set is fully wired: nothing it exposes is missing, and the remainder is
+machinery, not a gap.
+
 **The two bodies number arguments independently**: argument 80 is
 `CraniumAsymmetryX` on the female table but `HeadWidth` on the male, and fifteen
 such collisions exist. A preset exported for one body and rebuilt against the
