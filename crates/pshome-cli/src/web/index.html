@@ -89,6 +89,7 @@
       <label class="row" id="presetrow" hidden><span>Preset</span><select id="preset"><option value="">Choose a preset</option></select></label>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Skin tone</span><div class="swatches" id="skin"></div></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyebrows</span><select id="browstyle" title="Eyebrow style"></select><div class="swatches" id="brow"></div><input type="color" class="colour" id="browc" value="#403020" title="Custom eyebrow colour"></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Hair colour</span><div class="swatches" id="hair"></div><input type="color" class="colour" id="hairc" value="#404028" title="Custom hair colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyes</span><div class="swatches" id="eyes"></div><input type="color" class="colour" id="eyesc" value="#5a231b" title="Custom eye colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Body width</span><input type="range" id="width" min="-100" max="100" step="5" value="0" style="flex:1;accent-color:var(--accent)" title="thin ← → fat (double-click to reset)"><span class="meta" id="widthv" style="font-size:12px;color:var(--muted);width:38px;text-align:right">0%</span></div>
       <div class="row" id="makeupro" hidden><span class="meta" style="font-size:12px;color:var(--muted)">Makeup</span><div class="swatches" id="makeup"></div></div>
@@ -121,7 +122,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, brow_style: null, eyes: null, body_width: 0, presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [], creatorControls: [], creatorValues: new Map() };
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, hair: null, brow_style: null, eyes: null, body_width: 0, presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [], creatorControls: [], creatorValues: new Map() };
 
 // --- viewer ---------------------------------------------------------------
 const view = $('#view');
@@ -188,6 +189,7 @@ async function load() {
     }
     renderSkin(cfg.skin_tones || [], cfg.skin_anchors || []);
     renderColours('#brow', '#browc', cfg.brow_palette || [], 'brow', cfg.brow_default);
+    renderColours('#hair', '#hairc', cfg.hair_palette || [], 'hair', cfg.hair_default);
     renderColours('#eyes', '#eyesc', cfg.eye_presets || [], 'eyes', cfg.eye_default);
     // The styles this body has; "normal" is the default and is sent as nothing.
     $('#browstyle').innerHTML = (cfg.brow_styles || []).map(s => `<option value="${s}"${s === cfg.brow_style_default ? ' selected' : ''}>${s}</option>`).join('');
@@ -557,6 +559,7 @@ async function runBuild() {
         pivot: state.pivot,
         skin: state.skin,
         brow: state.brow,
+        hair: state.hair,
         brow_style: state.brow_style,
         eyes: state.eyes,
         body_width: state.body_width,
