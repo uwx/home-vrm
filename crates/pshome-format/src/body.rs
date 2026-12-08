@@ -30,6 +30,42 @@ pub fn width_weights(width: f32) -> [(u32, f32); 4] {
     ]
 }
 
+/// How tall a height value in `-1..=1` makes the avatar, as a uniform scale on
+/// the skeleton.
+///
+/// Unlike width there is no morph to drive: every body part carries only
+/// `fatshape` and `thinshape`, the ELF names no height joint or shader constant,
+/// and the customisation XML wires `BodyHeight` to nothing but the slider itself.
+/// The game therefore resizes by moving bones, which PS Home's own control rig
+/// does through `atg_fa_ctrl_*` handles; the body rig has no such handle, so a
+/// uniform scale of the skeleton is the faithful equivalent and is what a
+/// stretched bone chain already produces.
+///
+/// The range is Home's own: the slider randomises within +-50 of a +-100 scale,
+/// so full travel is +-10%, the same order as the +/-3% head-width knob and
+/// well inside what the bind pose tolerates.
+pub fn height_scale(height: f32) -> f32 {
+    1.0 + height.clamp(-1.0, 1.0) * 0.1
+}
+
+/// Scale every bone's parent-relative translation. Scaling the translations
+/// rather than the root alone keeps the avatar's proportions - a uniform scale of
+/// the whole hierarchy is what makes it taller, and doing it at the translation
+/// leaves limb thickness untouched, which is the point of separating height from
+/// width.
+pub fn apply_height(sk: &mut crate::skn::Skeleton, height: f32) -> f32 {
+    let s = height_scale(height);
+    if s == 1.0 {
+        return s;
+    }
+    for b in &mut sk.bones {
+        for t in &mut b.trans {
+            *t *= s;
+        }
+    }
+    s
+}
+
 /// Add `weight x delta` to the positions of every element that carries a target
 /// with that name hash. Returns how many elements changed. A target index past the
 /// element's vertices is ignored rather than trusted.
@@ -202,6 +238,39 @@ mod tests {
         // Out-of-range input is clamped, not extrapolated.
         assert_eq!(width_weights(5.0)[0].1, 1.0);
         assert_eq!(width_weights(-5.0)[1].1, 1.0);
+    }
+
+    #[test]
+    fn height_is_a_uniform_scale_of_the_bones() {
+        use crate::skn::{BoneXform, Skeleton};
+        let bone = |t: [f32; 3]| BoneXform {
+            rot: [0.0, 0.0, 0.0, 1.0],
+            trans: t,
+            scale: [1.0; 3],
+        };
+        let mut sk = Skeleton {
+            id: 0,
+            bones: vec![bone([0.0, 0.9, 0.0]), bone([0.0, 0.3, 0.0])],
+        };
+        // Full travel is +-10%: Home's slider randomises within +-50.
+        assert_eq!(height_scale(0.0), 1.0);
+        assert!((height_scale(1.0) - 1.1).abs() < 1e-6);
+        assert!((height_scale(-1.0) - 0.9).abs() < 1e-6);
+        // Out of range clamps rather than extrapolating.
+        assert_eq!(height_scale(9.0), height_scale(1.0));
+
+        let s = apply_height(&mut sk, 1.0);
+        assert!((s - 1.1).abs() < 1e-6);
+        assert!((sk.bones[0].trans[1] - 0.99).abs() < 1e-6);
+        assert!((sk.bones[1].trans[1] - 0.33).abs() < 1e-6);
+        // Only the vertical travel is uniform; limb thickness is not touched,
+        // which is the whole point of separating height from width.
+        assert_eq!(sk.bones[0].scale, [1.0; 3]);
+
+        // Zero is a no-op, so the common case costs nothing.
+        let before = sk.bones[0].trans;
+        apply_height(&mut sk, 0.0);
+        assert_eq!(sk.bones[0].trans, before);
     }
 
     #[test]

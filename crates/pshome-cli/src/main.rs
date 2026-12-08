@@ -638,7 +638,7 @@ fn export_vrm(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--hair" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
+            "--skin" | "--brow" | "--hair" | "--brow-style" | "--eyes" | "--body-width" | "--body-height" | "--face" | "--makeup" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -1202,6 +1202,8 @@ fn serve(args: &[String]) -> ExitCode {
                 // Control 9 is BodyFatness: the same quantity as --body-width, so
                 // the picker can drive the verified morph path from a preset.
                 let body_width = preset.controls[9].map(|v| (v / 100.0).clamp(-1.0, 1.0));
+                // Control 10 is BodyHeight, the vertical axis of the same grid.
+                let body_height = preset.controls[10].map(|v| (v / 100.0).clamp(-1.0, 1.0));
                 // Control 0 is SkinTone, but its values run the opposite way to
                 // `--skin`: measured against the preset portraits, 2 is the
                 // darkest tone and 11 the lightest, while skin.rs index 0 is the
@@ -1224,6 +1226,7 @@ fn serve(args: &[String]) -> ExitCode {
                     "number": number,
                     "clothing": preset.clothing,
                     "body_width": body_width,
+                    "body_height": body_height,
                     "skin": skin,
                     "brow_style": brow_style,
                     // Presets are stored on the menu's -100..100 scale, and the
@@ -1577,6 +1580,13 @@ fn serve_build(
         argv.push("--body-width".into());
         argv.push(n.to_string());
     }
+    // Body height, the same percentage convention; a skeleton scale rather than a
+    // morph (the body carries no height target).
+    if let Some(v) = req.get("body_height").filter(|v| !v.is_null()) {
+        let n = v.as_f64().ok_or("body_height must be a number")?;
+        argv.push("--body-height".into());
+        argv.push(n.to_string());
+    }
     // Facial controls, `[[control, value], ...]` in the game's -1..1 units. Each
     // pair goes in as one argv element so it cannot become a flag.
     if let Some(v) = req.get("face").filter(|v| !v.is_null()) {
@@ -1682,7 +1692,7 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--hair" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
+            "--skin" | "--brow" | "--hair" | "--brow-style" | "--eyes" | "--body-width" | "--body-height" | "--face" | "--makeup" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -2422,7 +2432,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
-            "--skin" | "--brow" | "--hair" | "--brow-style" | "--eyes" | "--body-width" | "--face" | "--makeup" => {
+            "--skin" | "--brow" | "--hair" | "--brow-style" | "--eyes" | "--body-width" | "--body-height" | "--face" | "--makeup" => {
                 if let Err(e) = look.take(a, it.next()) {
                     eprintln!("{e}");
                     return ExitCode::from(2);
@@ -2533,7 +2543,7 @@ fn export_outfit(args: &[String]) -> ExitCode {
 /// MDL bytes come from.
 fn assemble_and_export(
     models: Vec<mdl::Mdl>,
-    sk: skn::Skeleton,
+    mut sk: skn::Skeleton,
     rig: &'static Rig,
     head_skn: Option<(Vec<u8>, String)>,
     out: PathBuf,
@@ -2548,6 +2558,13 @@ fn assemble_and_export(
     // Body width is baked into the bind pose, so it goes first: before the head is
     // rebaked into body space and before the T-pose rebake reads any position.
     let mut models = models;
+    // Body height is a skeleton scale, so it goes before anything reads a bone
+    // position: the head is rebaked into body space and the T-pose rebake reads
+    // every child offset. The meshes follow through their skin weights.
+    if look.body_height != 0.0 {
+        let s = pshome_format::body::apply_height(&mut sk, look.body_height);
+        println!("body      height {:+}% -> scale {:.4}", (look.body_height * 100.0) as i32, s);
+    }
     if look.body_width != 0.0 {
         let weights = pshome_format::body::width_weights(look.body_width);
         let n: usize = models.iter_mut().map(|m| pshome_format::body::apply(m, &weights)).sum();

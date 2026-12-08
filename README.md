@@ -837,6 +837,8 @@ the default. Normal is the default and is byte-identical to before.
 ### Body width, and what the character creator is made of
 
 `--body-width -100..100` (a `body_width` field; a slider in the picker).
+`--body-height -100..100` (`body_height`; also a slider) is **not** a morph and
+does not share this machinery - see "Body height" below.
 
 **Home's face and body shapes are morph targets, and the model parser used to throw
 them away.** Each MDL element has a blend table that the reference loader reads and
@@ -855,6 +857,34 @@ exactly these two. Measured on the male torso, fat is +16 mm on average (78 mm a
 the belly) and thin -7 mm, so the slider is asymmetric, as in the game. The deltas
 are baked into the bind pose before anything else touches the geometry. Male
 chest 32 / 37 / 39 cm and waist 35 / 37 / 44 cm at thin / normal / fat.
+
+### Body height
+
+`--body-height -100..100`. The customisation XML puts `BodyHeight` on the vertical
+axis of the same "Body Width and Height" grid that carries `BodyFatness`
+(`HUMANFEMALE_CHARACTERCUSTOMISATION.XML`, menu `Body`), and presets store it as
+control 10 - but unlike width it drives **no morph at all**:
+
+- Every body part carries only `fatshape` and `thinshape`. Enumerating the blend
+  tables of 40 female body, clothing and head models yields exactly those two plus
+  the face targets.
+- The ELF names no height bone, joint or shader constant. The only `atg_fa_ctrl_*`
+  handles are five face controls (`head_height_width`, `head_slope_depth`,
+  `neck_length_thickness`, `nose_length_angle`, `neck_weight_fat`).
+- No data file other than the customisation XML mentions `BodyHeight`, and it maps
+  the slider to nothing but itself.
+
+So height is a **skeleton transform**: every bone's parent-relative translation is
+scaled uniformly (`body::apply_height`). That is what PS Home's rigged control
+chain produces anyway, and scaling translations rather than bone scales leaves
+limb thickness alone - which is the whole point of separating height from width.
+Full travel is +-10% (`1 + v/10`): the menu randomises within +-50 of a +-100
+slider, the same order as the +-3% head-width knob. Verified: head top 1792.7 mm
+at 0, 1952.8 mm at +100% (x1.100), 1632.5 mm at -100% (x0.900).
+
+The one honest gap: the game's exact percentage is not recoverable from the files
+on disk, so the 10% figure is a reasoned choice matching Home's slider range, not
+a constant extracted from the executable.
 
 **The head** has 51 targets on the face element, 13 on the eyelashes and 8 on the
 eye cover, with deltas up to 35 mm. Names recovered by hashing candidates against

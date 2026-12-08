@@ -92,6 +92,7 @@
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Hair colour</span><div class="swatches" id="hair"></div><input type="color" class="colour" id="hairc" value="#404028" title="Custom hair colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyes</span><div class="swatches" id="eyes"></div><input type="color" class="colour" id="eyesc" value="#5a231b" title="Custom eye colour"></div>
       <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Body width</span><input type="range" id="width" min="-100" max="100" step="5" value="0" style="flex:1;accent-color:var(--accent)" title="thin ← → fat (double-click to reset)"><span class="meta" id="widthv" style="font-size:12px;color:var(--muted);width:38px;text-align:right">0%</span></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Body height</span><input type="range" id="height" min="-100" max="100" step="1" value="0" style="flex:1;accent-color:var(--accent)" title="short ← → tall (double-click to reset)"><span class="meta" id="heightv" style="font-size:12px;color:var(--muted);width:38px;text-align:right">0%</span></div>
       <div class="row" id="makeupro" hidden><span class="meta" style="font-size:12px;color:var(--muted)">Makeup</span><div class="swatches" id="makeup"></div></div>
       <details id="face-panel" hidden><summary>Face shape</summary><div id="face-sliders"></div></details>
       <div class="chips" id="slotchips"></div>
@@ -122,7 +123,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, hair: null, brow_style: null, eyes: null, body_width: 0, presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [], creatorControls: [], creatorValues: new Map() };
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, hair: null, brow_style: null, eyes: null, body_width: 0, body_height: 0, presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [], creatorControls: [], creatorValues: new Map() };
 
 // --- viewer ---------------------------------------------------------------
 const view = $('#view');
@@ -568,6 +569,7 @@ async function runBuild() {
         brow_style: state.brow_style,
         eyes: state.eyes,
         body_width: state.body_width,
+        body_height: state.body_height,
         makeup: Object.entries(state.makeup).map(([n, v]) => [n, v]),
         face: state.faceControls || []
       })
@@ -619,6 +621,11 @@ $('#preset').addEventListener('change', (e) => {
     $('#width').value = state.body_width;
     $('#widthv').textContent = (state.body_width > 0 ? '+' : '') + state.body_width + '%';
   }
+  if (typeof preset.body_height === 'number') {
+    state.body_height = Math.round(preset.body_height * 100);
+    $('#height').value = state.body_height;
+    $('#heightv').textContent = (state.body_height > 0 ? '+' : '') + state.body_height + '%';
+  }
   renderSelected();
   syncRows();
   scheduleBuild(0);
@@ -627,6 +634,9 @@ $('#preset').addEventListener('change', (e) => {
 $('#browstyle').addEventListener('change', (e) => { state.brow_style = e.target.value === 'normal' ? null : e.target.value; scheduleBuild(0); });
 $('#width').addEventListener('input', (e) => { $('#widthv').textContent = (e.target.value > 0 ? '+' : '') + e.target.value + '%'; });
 $('#width').addEventListener('change', (e) => { state.body_width = Number(e.target.value); scheduleBuild(0); });
+$('#height').addEventListener('input', (e) => { $('#heightv').textContent = (Number(e.target.value) > 0 ? '+' : '') + e.target.value + '%'; });
+$('#height').addEventListener('change', (e) => { state.body_height = Number(e.target.value); scheduleBuild(0); });
+$('#height').addEventListener('dblclick', (e) => { e.target.value = 0; $('#heightv').textContent = '0%'; state.body_height = 0; scheduleBuild(0); });
 $('#width').addEventListener('dblclick', (e) => { e.target.value = 0; $('#widthv').textContent = '0%'; state.body_width = 0; scheduleBuild(0); });
 $('#clear').onclick = () => { state.selected = []; render(); renderSelected(); clearPreview(); };
 $('#build').onclick = () => runBuild();

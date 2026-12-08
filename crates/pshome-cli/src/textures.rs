@@ -30,6 +30,11 @@ pub struct Look {
     pub eyes: Option<[f32; 3]>,
     /// Body width, -1 (thinnest) to 1 (fattest); 0 is the authored body.
     pub body_width: f32,
+    /// Body height, -1 (shortest) to 1 (tallest); 0 is the authored skeleton.
+    /// Unlike width this is not a morph: the body meshes carry only
+    /// `fatshape`/`thinshape`, so height is a uniform scale on the skeleton root,
+    /// applied before the pose is composed.
+    pub body_height: f32,
     /// A character-creator preset, as the game's own facial control values. The
     /// expressions are evaluated at export and baked into the head's morphs.
     pub face: Vec<(usize, f32)>,
@@ -90,6 +95,13 @@ impl Look {
                     Some(p) => p.1.map(|c| c.map(f32::from)),
                     None => Some(parse_hex(s)?.map(f32::from)),
                 };
+            }
+            "--body-height" => {
+                let pct: f32 = v
+                    .and_then(|s| s.parse().ok())
+                    .filter(|p: &f32| p.is_finite() && (-100.0..=100.0).contains(p))
+                    .ok_or("--body-height expects a percentage from -100 (short) to 100 (tall)")?;
+                self.body_height = pct / 100.0;
             }
             "--body-width" => {
                 let pct: f32 = v
