@@ -1329,10 +1329,15 @@ picked up each bone's translation.
 2. Race morphs, once the target-to-race mapping is checked. The evaluator already
    produces the race blendshape weights; only their identity is unverified.
 3. Makeup, from the COREDATA layer masks (already extracted, not yet applied).
-4. More expression presets. `head_expressions` currently emits `aa`, `blink`,
-   `blinkLeft` and `blinkRight`; the remaining 46 named targets (`jawout`,
-   `lipsdepth_l/r`, ...) could be bound as custom expressions once their
-   geometry has been checked the way `blink` was.
+4. ~~More expression presets.~~ `head_expressions` emitted only the targets with a
+   VRM preset slot (`aa`, `blink`, `blinkLeft`, `blinkRight`) and silently dropped
+   the rest. The seven named head targets are all jaw or eyelid, and four of the
+   jaw ones - `jawin`, `jawout`, `jawleft`, `jawright` - have no preset name, so
+   they now go under `expressions.custom`, which the schema leaves open for
+   exactly this. Nine custom expressions are emitted where there were none.
+   The 46 unnamed targets stay unbound: naming them is a guess unless the name
+   hashes to the target, which is how `pout`, `ee` and `oo` were found, and the
+   rest of the guess space produced nothing.
 
 ### Skin tones
 

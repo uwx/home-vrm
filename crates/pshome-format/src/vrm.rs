@@ -390,10 +390,21 @@ fn push_bind(groups: &mut Vec<(&'static str, Vec<(u32, f32)>)>, name: &'static s
 /// well and binds both: that is the preset an auto-blinker drives.
 pub fn head_expressions(targets: &[(u32, &str)]) -> Vec<Expression> {
     let mut preset: Vec<(&'static str, Vec<(u32, f32)>)> = Vec::new();
+    // Targets the mesh names but VRM has no preset slot for: `jawleft`, `jawout`,
+    // `jawin`, `jawright`. VRM carries those under `expressions.custom`, which is
+    // exactly what the schema leaves open, so they are emitted as custom rather
+    // than dropped.
+    let mut custom: Vec<(String, Vec<(u32, f32)>)> = Vec::new();
     let mut left: Vec<u32> = Vec::new();
     let mut right: Vec<u32> = Vec::new();
     for &(hash, name) in targets {
-        let Some(p) = preset_for_target(name) else { continue };
+        let Some(p) = preset_for_target(name) else {
+            match custom.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                Some((_, binds)) => binds.push((hash, 1.0)),
+                None => custom.push((name.to_string(), vec![(hash, 1.0)])),
+            }
+            continue;
+        };
         match p {
             "blinkLeft" => left.push(hash),
             "blinkRight" => right.push(hash),
@@ -407,6 +418,7 @@ pub fn head_expressions(targets: &[(u32, &str)]) -> Vec<Expression> {
     preset
         .into_iter()
         .map(|(name, binds)| Expression::new(name, binds))
+        .chain(custom.into_iter().map(|(n, b)| Expression::new(n, b)))
         .collect()
 }
 
