@@ -316,6 +316,9 @@ impl Index {
             })
             .and_then(|b| dds::parse(&b).ok())
         {
+            if std::env::var_os("PSHOME_ALPHA_DEBUG").is_some() {
+                eprintln!("ALPHA applied to {name}");
+            }
             alpha::apply_map(
                 &mut img.rgba,
                 img.width as usize,

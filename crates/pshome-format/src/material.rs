@@ -173,15 +173,19 @@ impl MaterialSpec {
     /// The alpha mode once it is known whether the material has a separate alpha
     /// map (`alphaMap`, used by hair).
     ///
-    /// With a map the coverage is real, so the result is always a cut-out: an
-    /// existing cutoff is kept, otherwise 0.5. Home draws hair blended *with*
-    /// z-write, which glTF cannot express; plain BLEND does not write depth and
-    /// sorts per material, so overlapping hair cards flicker. Without a map the
-    /// render state alone decides.
+    /// A material with a map blends. Home draws hair blended *with* z-write,
+    /// which glTF cannot express, and an earlier version cut out instead to avoid
+    /// overlapping cards sorting wrongly. That traded away the strand tips: the
+    /// alpha map's edge is a soft feather, so a cut-out slices it into a hard
+    /// sawtooth, which is what the ragged hairline was. Rendering both modes on
+    /// the same asset shows BLEND keeping the strands and MASK spiking them, so
+    /// the feather wins over the sorting risk - and the hair here is a shell, not
+    /// a stack of cards, so there is nothing to sort.
+    ///
+    /// Without a map the render state alone decides.
     pub fn alpha_with_map(&self, has_alpha_map: bool) -> AlphaMode {
         match (has_alpha_map, self.alpha) {
-            (true, AlphaMode::Mask(r)) => AlphaMode::Mask(r),
-            (true, _) => AlphaMode::Mask(0.5),
+            (true, _) => AlphaMode::Blend,
             (false, a) => a,
         }
     }
@@ -315,19 +319,22 @@ mod tests {
         MaterialSpec { alpha, ..spec(&mat(base::HAIR)) }
     }
 
-    /// Hair carries its coverage in a separate alpha map. Whatever the render
-    /// state says (hair is often declared blended), the result must be a cut-out
-    /// once there is a map: a single blended material sorts wrongly across
-    /// overlapping hair cards, and an opaque one shows the colour map's grey fill.
+    /// A separate alpha map is a soft strand feather, so the material blends.
+    /// Cutting out instead slices the feather into a sawtooth along the hairline;
+    /// rendering both modes on the same asset is what settled it.
     #[test]
-    fn an_alpha_map_makes_the_material_a_cutout() {
-        assert_eq!(spec_with(AlphaMode::Opaque).alpha_with_map(true), AlphaMode::Mask(0.5));
-        assert_eq!(spec_with(AlphaMode::Blend).alpha_with_map(true), AlphaMode::Mask(0.5));
+    fn an_alpha_map_makes_the_material_blend() {
+        assert_eq!(spec_with(AlphaMode::Opaque).alpha_with_map(true), AlphaMode::Blend);
+        assert_eq!(spec_with(AlphaMode::Blend).alpha_with_map(true), AlphaMode::Blend);
+        assert_eq!(spec_with(AlphaMode::Mask(0.3)).alpha_with_map(true), AlphaMode::Blend);
     }
 
+    /// Without a map the render state is untouched, so an opaque material stays
+    /// opaque: the colour map's own alpha is packed specular there, not coverage.
     #[test]
-    fn an_existing_cutoff_is_kept() {
-        assert_eq!(spec_with(AlphaMode::Mask(0.3)).alpha_with_map(true), AlphaMode::Mask(0.3));
+    fn without_an_alpha_map_the_render_state_stands() {
+        assert_eq!(spec_with(AlphaMode::Opaque).alpha_with_map(false), AlphaMode::Opaque);
+        assert_eq!(spec_with(AlphaMode::Mask(0.3)).alpha_with_map(false), AlphaMode::Mask(0.3));
     }
 
     /// Without a map the render state alone decides. Colour-map alpha on opaque

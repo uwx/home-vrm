@@ -1262,13 +1262,21 @@ shows two defects that no vertex count could:
   same 15 `SW_Hair_*` swatches in the same order. `--hair <swatch|#rrggbb>` (and
   `hair` on the picker's `/build`) tints it; verified on the exported texture,
   auburn giving `(24,6,0)` and blue `(7,9,26)` where both were `(61,61,61)`.
-- **Ragged hairline.** The hair atlas is cut out with a hard alpha test
-  (`alphaMode MASK`, cutoff 0.2); its alpha is essentially binary (40529 pixels at
-  0, 210889 at 255, ~12k in between), so the sawtooth along the silhouette is the
-  atlas's own card edges, not a blending error. It should be fixed by using the
-  hair mask the game uses rather than the raw atlas cutout.
+- ~~**Ragged hairline.**~~ Fixed. Hair carries its coverage in a separate alpha
+  map (`_a.dds`, wired through `alphaMap`), and that map's edge is a soft strand
+  feather - 18.5k partial pixels, not a binary cut. The material was `alphaMode
+  MASK` at cutoff 0.2, which slices that feather into a hard sawtooth. Rendering
+  the same asset both ways settled it: MASK spikes every strand tip, BLEND keeps
+  them. A material with an alpha map now blends.
 
-Both are visible only in a render, which is why the earlier work - all of it
+  The earlier note blamed the colour atlas's own alpha; measuring the exported
+  alpha showed it matching the `_a.dds` map (18,618 partial pixels against
+  18,469), so the map *was* being applied and the cutout was the real fault.
+  The old choice was deliberate - Home draws hair blended *with* z-write, which
+  glTF cannot express, and cut-out avoids overlapping cards sorting wrongly. The
+  hair here is a shell rather than a stack of cards, so there is nothing to sort.
+
+Both were visible only in a render, which is why the earlier work - all of it
 verified by displacement and vertex counts - missed them.
 
 ### Bone structure (race)
