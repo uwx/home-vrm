@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pshome-format", "crates/pshome-cli"]
+members = ["crates/pshome-format", "crates/pshome-cli", "crates/pshome-wasm"]
 
 [workspace.package]
 version = "0.1.0"

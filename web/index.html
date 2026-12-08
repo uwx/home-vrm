@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PS Home → VRM</title>
+<style>
+  :root{
+    --bg:#121316; --panel:#1a1c21; --line:#2a2d34; --fg:#e6e8ee; --muted:#9aa3b2;
+    --accent:#6ea8fe; --ok:#57d38c; --warn:#e0b050; --err:#e06c75;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+  #app{display:grid;grid-template-columns:400px 1fr;grid-template-rows:auto 1fr;height:100vh}
+  header{grid-column:1/3;display:flex;align-items:center;gap:14px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+  header h1{font-size:15px;margin:0;font-weight:600}
+  header .meta{color:var(--muted);font-size:12px}
+  header .spacer{flex:1}
+  button{background:#262a31;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer}
+  button:hover:not(:disabled){border-color:#3a3f49}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#08111f;font-weight:600}
+  #side{display:flex;flex-direction:column;border-right:1px solid var(--line);min-height:0;background:var(--panel)}
+  .filters{padding:10px 12px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chip{padding:3px 9px;border:1px solid var(--line);border-radius:999px;font-size:12px;cursor:pointer;color:var(--muted)}
+  .chip[aria-pressed="true"]{border-color:var(--accent);color:var(--fg);background:#1e2a3d}
+  input[type=search]{width:100%;background:#101216;border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:7px 9px;font:inherit}
+  .toggle{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);cursor:pointer}
+  .toggle input{accent-color:var(--accent)}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+  #presetrow[hidden]{display:none}
+  .swatches{display:flex;flex-wrap:wrap;gap:5px}
+  .swatch{width:18px;height:18px;padding:0;border-radius:50%;border:2px solid var(--line);cursor:pointer}
+  .swatch[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 2px #1e2a3d}
+  .colour{width:22px;height:22px;padding:0;border:1px solid var(--line);border-radius:4px;background:none;cursor:pointer}
+  select{background:#101216;border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:4px 6px;font:inherit;font-size:12px}
+  #face-sliders{max-height:280px;overflow:auto;padding:6px 0}
+  .face-slider{display:grid;grid-template-columns:145px 1fr 38px;align-items:center;gap:6px;font-size:12px}
+  .face-slider input{width:100%;accent-color:var(--accent)}
+  .face-slider output{text-align:right;color:var(--muted)}
+  #list{overflow:auto;flex:1;min-height:0;padding:10px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+  .card{display:flex;flex-direction:column;gap:5px;padding:6px;border:1px solid #22262e;border-radius:8px;background:#15181d;cursor:pointer;min-width:0}
+  .card:hover{border-color:#3a3f49;background:#191d23}
+  .card[aria-selected="true"]{border-color:var(--accent);background:#1b2b42;box-shadow:inset 0 0 0 1px var(--accent)}
+  .card[data-disabled="1"]{opacity:.4;cursor:not-allowed}
+  .thumbwrap{position:relative;width:100%;aspect-ratio:1;border-radius:5px;overflow:hidden;background:#0f1216}
+  .thumbwrap span{position:absolute;inset:0;display:grid;place-content:center;font-size:22px;color:#3d4451}
+  .thumbwrap img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .card .name{font-size:11.5px;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;min-height:2.5em;word-break:break-word}
+  .card .slot{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+  #main{display:grid;grid-template-rows:auto 1fr;min-height:0}
+  #selected{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-height:44px}
+  #selected .pill{background:#232830;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px;display:flex;gap:8px;align-items:center}
+  #selected .pill b{color:var(--accent);font-weight:600}
+  #selected .pill span{cursor:pointer;color:var(--muted)}
+  #stage{position:relative;min-height:0;background:radial-gradient(ellipse at 50% 20%,#1d2128,#0c0d10)}
+  #view{position:absolute;inset:0}
+  #status{position:absolute;left:14px;bottom:12px;font-size:12px;color:var(--muted);max-width:60ch}
+  #status.err{color:var(--err)}
+  #status.ok{color:var(--ok)}
+  #empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:var(--muted);font-size:13px;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>PS Home → VRM</h1>
+    <div class="meta" id="count">loading…</div>
+    <div class="spacer"></div>
+    <button id="clear" disabled>Clear</button>
+    <button id="build" class="primary" disabled>Build VRM</button>
+  </header>
+
+  <aside id="side">
+    <div class="filters">
+      <input id="search" type="search" placeholder="Search name or uuid…" autocomplete="off">
+      <div class="row">
+        <label class="toggle">Body
+          <select id="gender">
+            <option value="female" selected>female</option>
+            <option value="male">male</option>
+          </select>
+        </label>
+        <label class="toggle"><input type="checkbox" id="allg"> show all genders</label>
+        <label class="toggle">T-pose pivot
+          <select id="pivot">
+            <option value="upperarm" selected>upper arm</option>
+            <option value="shoulder">shoulder</option>
+          </select>
+        </label>
+      </div>
+      <label class="row" id="presetrow" hidden><span>Preset</span><select id="preset"><option value="">Choose a preset</option></select></label>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Skin tone</span><div class="swatches" id="skin"></div></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyebrows</span><select id="browstyle" title="Eyebrow style"></select><div class="swatches" id="brow"></div><input type="color" class="colour" id="browc" value="#403020" title="Custom eyebrow colour"></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Hair colour</span><div class="swatches" id="hair"></div><input type="color" class="colour" id="hairc" value="#404028" title="Custom hair colour"></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Eyes</span><div class="swatches" id="eyes"></div><input type="color" class="colour" id="eyesc" value="#5a231b" title="Custom eye colour"></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Body width</span><input type="range" id="width" min="-100" max="100" step="5" value="0" style="flex:1;accent-color:var(--accent)" title="thin ← → fat (double-click to reset)"><span class="meta" id="widthv" style="font-size:12px;color:var(--muted);width:38px;text-align:right">0%</span></div>
+      <div class="row"><span class="meta" style="font-size:12px;color:var(--muted)">Body height</span><input type="range" id="height" min="-100" max="100" step="1" value="0" style="flex:1;accent-color:var(--accent)" title="short ← → tall (double-click to reset)"><span class="meta" id="heightv" style="font-size:12px;color:var(--muted);width:38px;text-align:right">0%</span></div>
+      <div class="row" id="makeupro" hidden><span class="meta" style="font-size:12px;color:var(--muted)">Makeup</span><div class="swatches" id="makeup"></div></div>
+      <details id="face-panel" hidden><summary>Face shape</summary><div id="face-sliders"></div></details>
+      <div class="chips" id="slotchips"></div>
+    </div>
+    <div id="list"></div>
+  </aside>
+
+  <main id="main">
+    <div id="selected"><span class="meta" style="color:var(--muted);font-size:12px">Pick clothing on the left. Items that claim the same slot replace each other.</span></div>
+    <div id="stage">
+      <div id="view"></div>
+      <div id="empty">pick clothing on the left — the avatar builds as you choose</div>
+      <div id="status"></div>
+    </div>
+  </main>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.164.1/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.164.1/examples/jsm/"
+}}
+</script>
+
+<script type="module">
+import init, { Session } from './pkg/pshome_wasm.js';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = (s) => document.querySelector(s);
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, hair: null, brow_style: null, eyes: null, body_width: 0, body_height: 0, gender: 'female', presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [], creatorControls: [], creatorValues: new Map() };
+
+// --- viewer ---------------------------------------------------------------
+const view = $('#view');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14161a);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.05, 100);
+camera.position.set(0, 1.25, 3.2);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.95, 0);
+controls.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x2a2f38, 1.6));
+const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(2, 4, 3); scene.add(key);
+const fill = new THREE.DirectionalLight(0x9fc0ff, 0.8); fill.position.set(-3, 2, -2); scene.add(fill);
+
+const grid = new THREE.GridHelper(4, 16, 0x2a2f38, 0x22262d);
+grid.position.y = 0.001;
+scene.add(grid);
+
+let model = null;
+function frame(obj) {
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  controls.target.copy(center);
+  const dist = Math.max(size.x, size.y, size.z) * 2.1;
+  camera.position.set(center.x, center.y + size.y * 0.08, center.z + dist);
+  camera.updateProjectionMatrix();
+  controls.update();
+}
+function resize() {
+  const r = view.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  renderer.setSize(r.width, r.height, false);
+  camera.aspect = r.width / r.height;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(view);
+resize();
+(function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+})();
+
+// --- data -----------------------------------------------------------------
+const SLOT_ORDER = ['Head','Outfits','Tors','Legs','Feet','Hands','Hair','Hat','Glasses','HeadPhones','FacialHair','JewelLeftEar','JewelRightEar','JewelBothEars'];
+
+// Apply one body's settings. Kept free-standing so a gender switch can refill
+// every control from the other body's half of /config without reloading the page.
+function applyConfig(cfg) {
+  state.rig = cfg.rig;
+  const defaults = cfg.defaults || [];
+  if (cfg.gender && cfg.gender !== 'unspecified') {
+    $('#count').dataset.gender = cfg.gender;
+  }
+  renderSkin(cfg.skin_tones || [], cfg.skin_anchors || []);
+  renderColours('#brow', '#browc', cfg.brow_palette || [], 'brow', cfg.brow_default);
+  // Hair's default swatch must be applied, so it is not treated as null.
+  renderColours('#hair', '#hairc', cfg.hair_palette || [], 'hair', cfg.hair_default, false);
+  state.hair = cfg.hair_default || null;
+  renderColours('#eyes', '#eyesc', cfg.eye_presets || [], 'eyes', cfg.eye_default);
+  // The styles this body has; "normal" is the default and is sent as nothing.
+  $('#browstyle').innerHTML = (cfg.brow_styles || []).map(s => `<option value="${s}"${s === cfg.brow_style_default ? ' selected' : ''}>${s}</option>`).join('');
+  renderFaceControls(cfg.creator_face_controls || []);
+  state.makeup = {};
+  state.makeupLayers = cfg.makeup || [];
+  $('#makeup').innerHTML = '';
+  $('#makeupro').hidden = !(state.makeupLayers.length && cfg.game_dir);
+  if (state.makeupLayers.length && cfg.game_dir) {
+    const box = $('#makeup');
+    const colours = { eyeliner: '#1a1010', eyeliner_upper: '#1a1010', eyeshadow: '#6b4a5c', lip_nose_band: '#b86055' };
+    for (const layer of state.makeupLayers) {
+      const b = document.createElement('button');
+      b.className = 'swatch'; b.dataset.name = layer.name; b.title = layer.name;
+      b.style.background = colours[layer.name] || '#888';
+      b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', () => {
+        const on = state.makeup[layer.name] ? 0 : 1;
+        if (on) state.makeup[layer.name] = 1; else delete state.makeup[layer.name];
+        b.setAttribute('aria-pressed', String(!!on));
+        scheduleBuild(0);
+      });
+      box.appendChild(b);
+    }
+  }
+  state.presetClothing = cfg.preset_clothing || [];
+  $('#preset').innerHTML = '<option value="">Choose a preset</option>';
+  $('#presetrow').hidden = !state.presetClothing.length;
+  for (const preset of state.presetClothing) {
+    const option = document.createElement('option');
+    option.value = String(preset.number);
+    option.textContent = `Preset ${preset.number}`;
+    $('#preset').appendChild(option);
+  }
+  return defaults;
+}
+
+async function load() {
+  const [res, cfgRes] = await Promise.all([fetch('data/manifest.json'), fetch('data/config.json').catch(() => null)]);
+  if (!res.ok) throw new Error('manifest ' + res.status);
+  const m = await res.json();
+  let defaults = [];
+  if (cfgRes && cfgRes.ok) {
+    applyConfig((await cfgRes.json())[state.gender] || {});
+  }
+  state.items = m.items.filter(i => i.category === 'clothing' && i.zips && i.zips.length);
+  for (const i of state.items) state.byUuid.set(i.uuid, i);
+  $('#count').textContent = `${state.items.length} wearable items · ${m.count} catalogue entries`;
+  if (state.rig) {
+    const n = state.items.filter(i => (i.rigs || []).includes(state.rig)).length;
+    $('#count').textContent += ` · ${n} for this body`;
+  }
+
+  // Open on a complete avatar: the head, bare hands and feet, and the starting
+  // clothes. Each is an ordinary selection, so picking anything in its slot
+  // replaces it and clicking it removes it.
+  for (const u of defaults) {
+    const it = state.byUuid.get(u);
+    if (it) state.selected.push(it);
+  }
+  renderChips();
+  render();
+  renderSelected();
+  if (state.selected.length) scheduleBuild(0);
+}
+
+/** The skin tone swatches. Tone 0 is the original maps; the anchors are Home's own baked tones. */
+function renderSkin(colours, anchors) {
+  const box = $('#skin');
+  box.textContent = '';
+  const names = ['white', 'asian', 'latino / latina', 'black'];
+  colours.forEach((rgb, i) => {
+    const b = document.createElement('button');
+    b.className = 'swatch';
+    b.style.background = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+    const a = anchors.indexOf(i);
+    b.title = `Tone ${i + 1}` + (a >= 0 ? ` — Home's baked ${names[a]} tone` : ' — interpolated');
+    b.dataset.idx = String(i);
+    b.setAttribute('aria-pressed', String(i === state.skin));
+    b.addEventListener('click', () => {
+      if (state.skin === i) return;
+      state.skin = i;
+      for (const s of box.children) s.setAttribute('aria-pressed', String(s === b));
+      scheduleBuild(0);
+    });
+    box.appendChild(b);
+  });
+}
+
+/**
+ * A row of colour swatches plus a custom colour picker, for `state[key]`.
+ * Choosing the default swatch stores null (the build then uses its own default);
+ * any other swatch stores its name, and a custom colour stores `#rrggbb`.
+ */
+function renderColours(boxSel, inputSel, items, key, deflt, defaultIsNull = true) {
+  const box = $(boxSel), input = $(inputSel);
+  box.textContent = '';
+  const hex = (rgb) => '#' + rgb.map(c => c.toString(16).padStart(2, '0')).join('');
+  const press = (name) => { for (const s of box.children) s.setAttribute('aria-pressed', String(s.dataset.name === name)); };
+  for (const it of items) {
+    const b = document.createElement('button');
+    b.className = 'swatch';
+    b.dataset.name = it.name;
+    b.style.background = `rgb(${it.rgb[0]},${it.rgb[1]},${it.rgb[2]})`;
+    b.title = it.name;
+    b.setAttribute('aria-pressed', String(it.name === deflt));
+    b.addEventListener('click', () => {
+      // For brows the swatch named by `deflt` is the layer's own baked colour, so
+      // null means "leave it alone". Hair has no baked colour: untinted it is the
+      // raw grey atlas, so its default has to be sent or the hair renders grey.
+      const v = (defaultIsNull && it.name === deflt) ? null : it.name;
+      if (state[key] === v) return;
+      state[key] = v;
+      press(it.name);
+      input.value = hex(it.rgb);
+      scheduleBuild(0);
+    });
+    box.appendChild(b);
+  }
+  // `change` fires when the picker closes, not on every drag step.
+  input.addEventListener('change', () => { state[key] = input.value; press(null); scheduleBuild(0); });
+}
+
+/** Slot chips, counted over the items the current body can actually wear. */
+function renderChips() {
+  const pool = (state.rig && !state.allGenders)
+    ? state.items.filter(i => (i.rigs || []).includes(state.rig))
+    : state.items;
+  const counts = new Map();
+  for (const i of pool) for (const s of i.slots) counts.set(s, (counts.get(s) || 0) + 1);
+  const order = [...counts.keys()].sort((a, b) => {
+    const ia = SLOT_ORDER.indexOf(a), ib = SLOT_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+  const chips = $('#slotchips');
+  chips.innerHTML = '';
+  for (const s of order) {
+    const b = document.createElement('button');
+    b.className = 'chip'; b.textContent = `${s} ${counts.get(s)}`;
+    b.setAttribute('aria-pressed', String(state.slot === s));
+    b.onclick = () => {
+      state.slot = state.slot === s ? null : s;
+      renderChips();
+      render();
+    };
+    chips.appendChild(b);
+  }
+}
+
+// --- selection & conflicts ------------------------------------------------
+function slotsOf(item) { return item.slots || []; }
+
+/** What an item physically covers. An outfit is a combined top and trousers
+ *  mesh, so wearing one on top of the default T-shirt and jeans would clip. */
+const COVERS = { Outfits: ['Tors', 'Legs'] };
+function covered(item) {
+  const out = new Set(slotsOf(item));
+  for (const s of slotsOf(item)) for (const c of (COVERS[s] || [])) out.add(c);
+  return out;
+}
+function conflict(a, b) {
+  const ca = covered(a);
+  for (const s of covered(b)) if (ca.has(s)) return true;
+  return false;
+}
+
+/** psho.me's proper name, else the catalogue tag, else the internal filename. */
+function displayName(item) { return item.name || item.tags || item.uuid; }
+
+function toggle(item) {
+  const at = state.selected.findIndex(x => x.uuid === item.uuid);
+  if (at >= 0) state.selected.splice(at, 1);
+  else {
+    // Later picks win: drop anything sharing a slot, as the game's wardrobe does.
+    state.selected = state.selected.filter(x => !conflict(x, item));
+    state.selected.push(item);
+  }
+  renderSelected();
+  syncRows();
+  scheduleBuild();
+}
+
+function syncRows() {
+  const sel = new Set(state.selected.map(x => x.uuid));
+  for (const card of $('#list').querySelectorAll('.card')) {
+    card.setAttribute('aria-selected', String(sel.has(card.dataset.uuid)));
+  }
+}
+
+function renderSelected() {
+  const box = $('#selected');
+  box.innerHTML = '';
+  if (!state.selected.length) {
+    const s = document.createElement('span');
+    s.style.cssText = 'color:var(--muted);font-size:12px';
+    s.textContent = 'Pick clothing on the left. Items that claim the same slot replace each other.';
+    box.appendChild(s);
+  }
+  for (const it of state.selected) {
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    const b = document.createElement('b'); b.textContent = slotsOf(it).join('+');
+    const t = document.createElement('span'); t.textContent = displayName(it);
+    t.onclick = () => toggle(it);
+    t.title = 'remove';
+    pill.append(b, t);
+    box.appendChild(pill);
+  }
+  $('#build').disabled = state.selected.length === 0;
+  $('#clear').disabled = state.selected.length === 0;
+}
+
+// --- list -----------------------------------------------------------------
+function render() {
+  const q = state.query.toLowerCase();
+  const list = $('#list');
+  const grid = document.createElement('div');
+  grid.className = 'grid';
+  let shown = 0;
+  for (const i of state.items) {
+    if (!state.allGenders && state.rig && !(i.rigs || []).includes(state.rig)) continue;
+    if (state.slot && !slotsOf(i).includes(state.slot)) continue;
+    if (q && !(displayName(i).toLowerCase().includes(q) || i.uuid.toLowerCase().includes(q))) continue;
+    if (++shown > 600) break;
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.dataset.uuid = i.uuid;
+    card.setAttribute('aria-selected', String(state.selected.some(x => x.uuid === i.uuid)));
+
+    const wrap = document.createElement('div');
+    wrap.className = 'thumbwrap';
+    const fb = document.createElement('span');
+    fb.textContent = (slotsOf(i)[0] || '?')[0].toUpperCase();
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = '';
+    img.src = `https://psho.me/OBJECTS/${i.uuid}/ITEM.PNG`;
+    img.onerror = () => img.remove();
+    wrap.append(fb, img);
+
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = displayName(i);
+    name.title = displayName(i);
+    const slot = document.createElement('div');
+    slot.className = 'slot';
+    slot.textContent = slotsOf(i).join(' ');
+    card.append(wrap, name, slot);
+    card.onclick = () => toggle(i);
+    grid.appendChild(card);
+  }
+  list.innerHTML = '';
+  if (shown) {
+    list.appendChild(grid);
+  } else {
+    const d = document.createElement('div');
+    d.style.cssText = 'padding:14px;color:var(--muted);font-size:12px';
+    d.textContent = 'nothing matches';
+    list.appendChild(d);
+  }
+}
+
+// --- build ----------------------------------------------------------------
+let buildTimer = null;
+let building = false;
+let dirty = false;
+
+/** Selection changes rebuild automatically; debounce so clicking through items
+ *  does not queue a build per click. */
+function scheduleBuild(delay = 350) {
+  clearTimeout(buildTimer);
+  buildTimer = setTimeout(() => { buildTimer = null; runBuild(); }, delay);
+}
+
+function loadModel(url) {
+  return new Promise((resolve, reject) => {
+    new GLTFLoader().load(url, (gltf) => {
+      const root = gltf.scene;
+      root.traverse(o => { if (o.isMesh) o.frustumCulled = false; });
+      if (model) scene.remove(model);
+      model = root;
+      scene.add(model);
+      frame(model);
+      $('#empty').style.display = 'none';
+      resolve();
+    }, undefined, reject);
+  });
+}
+
+function clearPreview() {
+  if (model) { scene.remove(model); model = null; }
+  $('#empty').style.display = '';
+  const status = $('#status');
+  status.className = '';
+  status.textContent = '';
+}
+
+function updateFaceControls() {
+  // One coordinate space for everything: the creator's -100..100, divided by 100
+  // to the expression set's -1..1. Every formula saturates at unit input, so this
+  // gives each slider its full authored travel and no dead zone past the end.
+  state.faceControls = state.creatorControls.flatMap(c => {
+    const value = state.creatorValues.get(c.id) || 0;
+    if (!value) return [];
+    return c.args.map(arg => [arg, value / 100]);
+  });
+}
+
+function renderFaceControls(controls) {
+  state.creatorControls = controls;
+  const panel = $('#face-panel');
+  panel.hidden = !controls.length;
+  const container = $('#face-sliders');
+  container.replaceChildren();
+  for (const control of controls) {
+    const label = document.createElement('label');
+    label.className = 'face-slider';
+    const name = document.createElement('span');
+    name.textContent = control.id >= 1 && control.id <= 8
+      ? `Bone structure Type ${control.id}`
+      : control.name.replace(/([a-z])([A-Z])/g, '$1 $2');
+    const input = document.createElement('input');
+    input.type = 'range';
+    const isRace = control.name.startsWith('Race');
+    // The creator's coordinate space is -100..100 for every axis (presets store
+    // that range, and it is also the menu's own scale). One divide by 100 turns
+    // it into the expression set's -1..1, at which point each control is at its
+    // full authored travel - the compiled formulas saturate there, so anything
+    // larger is wasted slider.
+    input.min = isRace ? '0' : '-100';
+    input.max = '100';
+    input.step = '1';
+    input.value = '0';
+    input.dataset.control = control.id;
+    const value = document.createElement('output');
+    value.textContent = '0';
+    input.addEventListener('input', () => { value.textContent = input.value; });
+    input.addEventListener('change', () => {
+      // Both slider families send menu units and nothing else: the compiled
+      // formula applies its own constant (head width is `1 + v/35`), and a race
+      // weight saturates at 1.0 on its own. The only conversion is for race
+      // sliders, whose 0..100 menu scale is a percentage of full weight.
+      state.creatorValues.set(control.id, Number(input.value));
+      updateFaceControls();
+      scheduleBuild(0);
+    });
+    label.append(name, input, value);
+    container.appendChild(label);
+  }
+}
+
+function applyPresetFace(values) {
+  for (const [id, value] of values) {
+    state.creatorValues.set(id, value);
+    const input = $(`#face-sliders input[data-control="${id}"]`);
+    if (input) {
+      input.value = String(value);
+      input.nextElementSibling.textContent = input.value;
+    }
+  }
+  updateFaceControls();
+}
+
+// --- wasm -----------------------------------------------------------------
+// One Session per built avatar. Archives are fetched here rather than in Rust so
+// the browser's HTTP cache, CORS and progress reporting do the work, and so only
+// the bytes change hands across the boundary.
+const WASM_BASE = 'https://huggingface.co/datasets/pebxcvi/PSHomeCacheDepot/resolve/main/';
+let wasmReady = null;
+let previewUrl = null;
+const archiveCache = new Map(); // uuid -> Uint8Array, so re-selecting an item is free
+
+function ready() {
+  if (!wasmReady) wasmReady = init();
+  return wasmReady;
+}
+
+/** The zip path for an item, from the manifest the page already loaded. */
+function zipFor(item) {
+  return (item.zips && item.zips[0]) || null;
+}
+
+async function fetchZip(item) {
+  if (archiveCache.has(item.uuid)) return archiveCache.get(item.uuid);
+  const rel = zipFor(item);
+  if (!rel) throw new Error('no archive for ' + item.uuid);
+  const res = await fetch(WASM_BASE + rel);
+  if (!res.ok) throw new Error('fetch ' + rel + ': ' + res.status);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  archiveCache.set(item.uuid, bytes);
+  return bytes;
+}
+
+/**
+ * A Session holding every selected item, with its models parsed.
+ *
+ * Shared textures ship in their own archives and the models name them by path, so
+ * the shared set is fetched once and added to the same tree.
+ */
+async function sessionFor(items, gender) {
+  await ready();
+  const s = new Session(WASM_BASE);
+  if (!coreDataLoaded) {
+    const res = await fetch('data/coredata.bar');
+    if (!res.ok) throw new Error('bundled coredata.bar missing: ' + res.status);
+    s.set_core_data(new Uint8Array(await res.arrayBuffer()));
+    coreDataLoaded = true;
+  }
+  for (const it of items) {
+    s.add_archive(await fetchZip(it));
+  }
+  // Resolve to a fixed point. Each round adds the archives whose textures the
+  // models still lack; a fetched archive can itself be referenced by a model it
+  // brought in, so one pass is not enough.
+  s.item_models();
+  const tried = new Set();
+  for (let round = 0; round < 4; round++) {
+    const need = JSON.parse(s.shared_archives());
+    let added = 0;
+    for (const [archive, rel] of need) {
+      // A round can name an archive already fetched if it provides several maps
+      // and only some arrived; key on the archive, not the path.
+      if (tried.has(archive)) continue;
+      tried.add(archive);
+      let bytes = sharedArchives.get(rel);
+      if (!bytes) {
+        const res = await fetch(WASM_BASE + rel);
+        if (!res.ok) { console.warn('shared archive missing', rel, res.status); continue; }
+        bytes = new Uint8Array(await res.arrayBuffer());
+        sharedArchives.set(rel, bytes);
+      }
+      s.add_shared_archive(bytes);
+      added++;
+    }
+    if (!added) break;
+    s.item_models();
+  }
+  return s;
+}
+/** Build a GLB from an explicit item list, for the debug hook and future sharing. */
+async function buildFrom(items) {
+  const s = await sessionFor(items, state.gender);
+  return s.build(JSON.stringify({
+    name: 'PS Home Avatar', pivot: state.pivot, skin: state.skin,
+    brow: state.brow, hair: state.hair, brow_style: state.brow_style, eyes: state.eyes,
+    body_width: state.body_width, body_height: state.body_height, gender: state.gender,
+    makeup: Object.entries(state.makeup).map(([n, v]) => [n, v]),
+    face: state.faceControls || []
+  }));
+}
+
+let coreDataLoaded = false;
+// Shared archives are large and used by every build, so they are kept for the
+// page's lifetime rather than re-fetched per selection.
+const sharedArchives = new Map();
+
+async function runBuild() {
+  if (building) { dirty = true; return; }
+  if (!state.selected.length) { clearPreview(); return; }
+  building = true;
+  dirty = false;
+  const status = $('#status');
+  status.className = '';
+  status.textContent = 'building…';
+  try {
+    const opts = JSON.stringify({
+      name: 'PS Home Avatar',
+      pivot: state.pivot,
+      skin: state.skin,
+      brow: state.brow,
+      hair: state.hair,
+      brow_style: state.brow_style,
+      eyes: state.eyes,
+      body_width: state.body_width,
+      body_height: state.body_height,
+      gender: state.gender,
+      makeup: Object.entries(state.makeup).map(([n, v]) => [n, v]),
+      face: state.faceControls || []
+    });
+    // Every selected item is fetched and unpacked here; nothing touches a server.
+    const session = await sessionFor(state.selected, state.gender);
+    const glb = session.build(opts);
+    if (session.lastLog) console.log(session.lastLog);
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = URL.createObjectURL(new Blob([glb], { type: 'model/gltf-binary' }));
+    const url = previewUrl;
+    await loadModel(url);
+    status.className = 'ok';
+    status.innerHTML = 'built · <a style="color:var(--accent)" href="' + url + '" download="ps-home-avatar.vrm">download .vrm</a>';
+  } catch (e) {
+    status.className = 'err';
+    status.textContent = 'build failed: ' + (e && (e.message || e));
+    console.error('build', e);
+  } finally {
+    building = false;
+    if (dirty) { dirty = false; runBuild(); }
+  }
+}
+
+$('#search').addEventListener('input', (e) => { state.query = e.target.value; render(); });
+$('#allg').addEventListener('change', (e) => { state.allGenders = e.target.checked; renderChips(); render(); });
+// Switching body: the two genders have different rigs, so the item selection,
+// skin ramp, face controls and presets all have to be refilled before building.
+// Anything selected for the old body is dropped rather than carried across,
+// because those uuids do not exist for the new rig.
+$('#gender').addEventListener('change', async (e) => {
+  state.gender = e.target.value;
+  state.selected = [];
+  state.presetClothing = [];
+  $('#preset').value = '';
+  try {
+    const r = await fetch('data/config.json');
+    const all = await r.json();
+    const cfg = all[state.gender] || {};
+    const defaults = applyConfig(cfg) || [];
+    // Select this body's starting outfit, in slot order. `selected` holds item
+    // objects, not uuids, and these defaults belong to the rig just switched to.
+    state.selected = defaults.map(u => state.byUuid.get(u))
+      .filter(it => it && (it.rigs || []).includes(state.rig));
+    renderChips();
+    render();
+    scheduleBuild(0);
+  } catch (err) {
+    status.className = 'bad';
+    status.textContent = 'switch failed: ' + err.message;
+  }
+});
+$('#pivot').addEventListener('change', (e) => { state.pivot = e.target.value; scheduleBuild(0); });
+$('#preset').addEventListener('change', (e) => {
+  const preset = state.presetClothing.find(p => String(p.number) === e.target.value);
+  if (!preset) return;
+  const missing = preset.clothing.filter(id => !state.byUuid.has(id));
+  if (missing.length) {
+    const status = $('#status');
+    status.className = 'err';
+    status.textContent = `Preset clothing unavailable in manifest: ${missing.join(', ')}`;
+    e.target.value = '';
+    return;
+  }
+  state.selected = preset.clothing.map(id => state.byUuid.get(id));
+  e.target.value = '';
+  applyPresetFace(preset.face_controls || []);
+  // The preset's eyebrow style, already resolved against this body's own list.
+  if (preset.brow_style) {
+    state.brow_style = preset.brow_style === 'normal' ? null : preset.brow_style;
+    $('#browstyle').value = preset.brow_style;
+  }
+  // The preset's own skin tone, already mapped into the picker's index order.
+  if (typeof preset.skin === 'number' && preset.skin !== state.skin) {
+    state.skin = preset.skin;
+    for (const s2 of $('#skin').children) s2.setAttribute('aria-pressed', String(Number(s2.dataset.idx) === state.skin));
+  }
+  if (typeof preset.body_width === 'number') {
+    state.body_width = Math.round(preset.body_width * 100);
+    $('#width').value = state.body_width;
+    $('#widthv').textContent = (state.body_width > 0 ? '+' : '') + state.body_width + '%';
+  }
+  if (typeof preset.body_height === 'number') {
+    state.body_height = Math.round(preset.body_height * 100);
+    $('#height').value = state.body_height;
+    $('#heightv').textContent = (state.body_height > 0 ? '+' : '') + state.body_height + '%';
+  }
+  renderSelected();
+  syncRows();
+  scheduleBuild(0);
+});
+// `input` updates the label live; `change` (release) is what triggers a rebuild.
+$('#browstyle').addEventListener('change', (e) => { state.brow_style = e.target.value === 'normal' ? null : e.target.value; scheduleBuild(0); });
+$('#width').addEventListener('input', (e) => { $('#widthv').textContent = (e.target.value > 0 ? '+' : '') + e.target.value + '%'; });
+$('#width').addEventListener('change', (e) => { state.body_width = Number(e.target.value); scheduleBuild(0); });
+$('#height').addEventListener('input', (e) => { $('#heightv').textContent = (Number(e.target.value) > 0 ? '+' : '') + e.target.value + '%'; });
+$('#height').addEventListener('change', (e) => { state.body_height = Number(e.target.value); scheduleBuild(0); });
+$('#height').addEventListener('dblclick', (e) => { e.target.value = 0; $('#heightv').textContent = '0%'; state.body_height = 0; scheduleBuild(0); });
+$('#width').addEventListener('dblclick', (e) => { e.target.value = 0; $('#widthv').textContent = '0%'; state.body_width = 0; scheduleBuild(0); });
+$('#clear').onclick = () => { state.selected = []; render(); renderSelected(); clearPreview(); };
+$('#build').onclick = () => runBuild();
+
+load().catch(e => {
+  $('#count').textContent = 'failed to load manifest';
+  const s = $('#status'); s.className = 'err'; s.textContent = String(e);
+});
+renderSelected();
+</script>
+</body>
+</html>

@@ -42,6 +42,32 @@ impl Tree {
         self.files.get(&norm(path)).map(Vec::as_slice)
     }
 
+    /// The single file whose path *ends with* `path`, if exactly one does.
+    ///
+    /// Depot archives store everything under `OBJECTS/<uuid>/`, while models name
+    /// the game-install path without that prefix. A suffix match bridges the two;
+    /// a bare-name match would not, because `characters_v2/female/female01/shared
+    /// textures/x.dds` and `.../head/textures/x.dds` can share a leaf name.
+    pub fn get_by_suffix(&self, path: &str) -> Option<&[u8]> {
+        let want = norm(path);
+        // Several items ship their own copy of a shared map - the body-skin
+        // atlases ride along in feet, hands and outfit archives - and they are
+        // byte-identical in practice. Pick the shortest key so the result is
+        // deterministic rather than order-dependent, and note the choice in the
+        // doc rather than silently varying between machines.
+        let mut best: Option<(&String, &Vec<u8>)> = None;
+        for (k, v) in &self.files {
+            let matched = *k == want
+                || (k.len() > want.len()
+                    && k.ends_with(&want)
+                    && k.as_bytes()[k.len() - want.len() - 1] == b'/');
+            if matched && best.map(|(bk, _)| k.len() < bk.len()).unwrap_or(true) {
+                best = Some((k, v));
+            }
+        }
+        best.map(|(_, v)| v.as_slice())
+    }
+
     /// The single file whose name (last path segment) matches, if exactly one does.
     ///
     /// MDLs name shared textures by a path the archive does not reproduce, so a
@@ -92,6 +118,21 @@ mod tests {
         assert_eq!(t.get("characters_v2/male/a.dds"), Some(&b"x"[..]));
         assert_eq!(t.get("/characters_v2/male/A.DDS"), Some(&b"x"[..]));
         assert_eq!(t.get("characters_v2/male/missing.dds"), None);
+    }
+
+    #[test]
+    fn a_game_path_matches_the_archives_object_prefix() {
+        let mut t = Tree::new();
+        t.insert("OBJECTS/u1/CHARACTERS_V2/FEMALE/A.DDS", b"x".to_vec());
+        // Models name the path without the OBJECTS/<uuid>/ prefix.
+        assert_eq!(t.get_by_suffix("characters_v2/female/a.dds"), Some(&b"x"[..]));
+        // A suffix that is not on a path boundary must not match: "ale/a.dds"
+        // ends the stored key but not at a separator.
+        assert_eq!(t.get_by_suffix("ale/a.dds"), None);
+        // Several items ship their own copy; the shortest key wins so the result
+        // is deterministic instead of depending on hash order.
+        t.insert("OBJECTS/a-much-longer-object-id/CHARACTERS_V2/FEMALE/A.DDS", b"y".to_vec());
+        assert_eq!(t.get_by_suffix("characters_v2/female/a.dds"), Some(&b"x"[..]));
     }
 
     #[test]

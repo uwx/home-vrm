@@ -1219,6 +1219,17 @@ fn serve(args: &[String]) -> ExitCode {
     .to_string()
     .into_bytes();
 
+    // The standalone bundle is the same page with no server, so it needs the same
+    // config. Writing it here keeps one generator: `serve` can emit it too.
+    {
+        // `--out` is the page directory; the data sits beside the wasm bundle.
+        let dir = out_root.join("data");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("config.json"), &config_json);
+        let _ = std::fs::copy(&manifest, dir.join("manifest.json"));
+        println!("web       {}/config.json", dir.display());
+    }
+
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
         Err(e) => {

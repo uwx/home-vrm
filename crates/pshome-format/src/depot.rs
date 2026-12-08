@@ -62,6 +62,31 @@ fn safe_relative(name: &str) -> Option<PathBuf> {
     }
 }
 
+/// Read every file entry of a zip into memory.
+///
+/// The browser has no filesystem, so this is what `extract_all` is on the native
+/// side. Path traversal is refused for the same reason: a hostile archive should
+/// fail loudly rather than write outside a tree.
+pub fn entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| format!("not a zip: {e}"))?;
+    let mut out = Vec::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(|e| format!("entry {i}: {e}"))?;
+        if file.is_dir() {
+            continue;
+        }
+        let raw = file.name().to_string();
+        if safe_relative(&raw).is_none() {
+            return Err(format!("refusing unsafe archive path {raw:?}"));
+        }
+        let mut buf = Vec::with_capacity(file.size() as usize);
+        std::io::copy(&mut file, &mut buf).map_err(|e| format!("read {raw}: {e}"))?;
+        out.push((raw.replace('\\', "/"), buf));
+    }
+    Ok(out)
+}
+
 /// Unpack every file entry of a zip into `dest`.
 ///
 /// Returns the entry paths that were written. Directory entries are skipped.

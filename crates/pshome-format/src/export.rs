@@ -262,3 +262,150 @@ pub fn face_weights(look: &Look) -> Vec<(u32, f32)> {
     eval.evaluate(look.sex);
     eval.outputs().filter(|(_, w)| *w != 0.0).collect()
 }
+
+/// Load the models an unpacked item declares, plus its textures into `tree`.
+///
+/// An item archive is `OBJECTS/<uuid>/OBJECT.XML` plus a resource tree. The object
+/// definition says which models are the avatar's - globbing the archive is wrong,
+/// because bundles ship unrelated models under one directory - and which textures
+/// override the ones the MDLs name.
+///
+/// Returns the parsed models. Textures are merged into `tree` so the caller's
+/// resolver can find them.
+pub fn load_item(tree: &mut crate::source::Tree, base: &str) -> Result<Vec<mdl::Mdl>, String> {
+    load_item_where(tree, base, &[])
+}
+
+/// As [`load_item`], but only for the object directories named - the ones the
+/// caller actually selected. Empty means every one in the tree.
+pub fn load_item_where(
+    tree: &mut crate::source::Tree,
+    base: &str,
+    wanted: &[String],
+) -> Result<Vec<mdl::Mdl>, String> {
+    // Every object directory in the tree. A build has several items loaded at
+    // once, so taking the first would silently build only one of them.
+    let mut dirs: Vec<String> = tree
+        .paths()
+        .filter_map(|p| p.strip_suffix("/object.xml").map(str::to_string))
+        .collect();
+    dirs.sort();
+    if dirs.is_empty() {
+        return Err("no OBJECT.XML in any loaded archive".into());
+    }
+    let mut all = Vec::new();
+    for obj_dir in dirs {
+        // Only the directories the caller asked for. Shared-texture archives ship
+        // an OBJECT.XML too, and building those adds unrelated models - the male
+        // head and the "pixelated" glasses come along with the female head, each
+        // with its own materials, which then fight over the same vertices.
+        if !wanted.is_empty() && !wanted.iter().any(|w| w.eq_ignore_ascii_case(&obj_dir)) {
+            continue;
+        }
+        match load_one(tree, &obj_dir, base) {
+            Ok(mut v) => all.append(&mut v),
+            Err(e) => eprintln!("skip {obj_dir}: {e}"),
+        }
+    }
+    if all.is_empty() {
+        return Err("no clothing models in the loaded archives".into());
+    }
+    let _ = base;
+    Ok(all)
+}
+
+fn load_one(tree: &crate::source::Tree, obj_dir: &str, base: &str) -> Result<Vec<mdl::Mdl>, String> {
+    let get = |name: &str| -> Option<String> {
+        tree.get(&format!("{obj_dir}/{name}"))
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(str::to_string)
+    };
+    let obj_xml = get("OBJECT.XML").ok_or("archive has no OBJECT.XML")?;
+    let res_xml = get("RESOURCES.XML").unwrap_or_default();
+
+    // Head objects are declared as a `head` template rather than `clothing`, and
+    // they are the avatar's own head - not something to refuse.
+    let template = first_element(&obj_xml, "template").unwrap_or_else(|| "?".into());
+    if !obj_xml.contains("<clothing>") && template != "head" {
+        return Err(format!(
+            "not a clothing or head object (template {template:?}); this item cannot be worn"
+        ));
+    }
+
+    let declared = crate::object::models(&obj_xml).map_err(|e| e.to_string())?;
+    let res = crate::object::resources(&res_xml).map_err(|e| e.to_string())?;
+
+    // `<lod1>Male01_Torso_tshirt.lod1</lod1>` corresponds to
+    // `.../Male01_Torso_tshirt_lod1.mdl`: dots in the declared name become
+    // underscores in the file stem.
+    let lod1 = first_element(&obj_xml, "lod1").map(|v| v.to_ascii_lowercase().replace('.', "_"));
+    let mut files: Vec<String> = res
+        .values()
+        .filter(|f| f.to_ascii_lowercase().ends_with(".mdl"))
+        .cloned()
+        .collect();
+    files.sort();
+    files.dedup();
+
+    let pick = |want: &str| -> Vec<String> {
+        files
+            .iter()
+            .filter(|f| {
+                let name = f.rsplit('/').next().unwrap_or(f).to_ascii_lowercase();
+                let stem = name.strip_suffix(".mdl").unwrap_or(&name).replace('.', "_");
+                stem == want
+            })
+            .cloned()
+            .collect()
+    };
+    let mut chosen = lod1.as_deref().map(pick).unwrap_or_default();
+    if chosen.is_empty() {
+        // No usable declaration: fall back to LOD1 models, then anything.
+        let lod1s: Vec<String> = files
+            .iter()
+            .filter(|f| f.to_ascii_lowercase().contains("lod1"))
+            .cloned()
+            .collect();
+        chosen = if lod1s.is_empty() { files.clone() } else { lod1s };
+    }
+    if chosen.is_empty() {
+        return Err("no model listed in RESOURCES.XML".into());
+    }
+
+    let mut models = Vec::new();
+    for rel in chosen {
+        let full = format!("{obj_dir}/{rel}");
+        let bytes = tree
+            .get(&full)
+            .or_else(|| tree.get_by_name(&rel))
+            .ok_or_else(|| format!("model {rel} is not in the archive"))?
+            .to_vec();
+        let mut m = mdl::parse(&bytes).map_err(|e| format!("{rel}: {e}"))?;
+        // The object definition overrides the MDL's default texture names.
+        if let Some(d) = declared.first() {
+            crate::object::apply_textures(&mut m, d, &res);
+        }
+        models.push(m);
+    }
+    let _ = base;
+    Ok(models)
+}
+
+/// The text of the first `<tag>` element, tolerating attributes on the open tag.
+pub fn first_element(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let mut from = 0;
+    loop {
+        let i = xml[from..].find(&open)? + from;
+        let after = &xml[i + open.len()..];
+        let next = after.chars().next()?;
+        if !(next == '>' || next.is_whitespace() || next == '/') {
+            from = i + open.len();
+            continue;
+        }
+        let gt = after.find('>')?;
+        let body = &after[gt + 1..];
+        let end = body.find("</")?;
+        return Some(body[..end].trim().to_string());
+    }
+}
