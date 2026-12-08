@@ -1169,6 +1169,27 @@ bones they affect. These groups are diagnostic, not creator menus; the picker
 instead uses `creator_face_controls`, derived from the verified handle and axis
 mappings.
 
+**The expression set takes -1..1, not menu units.** Each compiled formula is
+authored for that range - head width is `1 + v/35`, eye scale `1 + v/7` - so a
+menu value of 50 must arrive as 1.0. Feeding menu units straight in put the
+eyeball at 8x and the head at 698 mm; dividing by 1000 made every knob invisible.
+The conversions are therefore one divide by 50 for menu sliders and by 100 for
+presets (stored on a -100..100 scale).
+
+Preset 2, which previously spiked the eyes 5x: the seven head elements now sit
+within -17 %..0 % of the neutral head and the export produces 5 morph weights
+across 4 elements. Two tests pin this - head width at +1 must be 1.0286, and no
+single argument at +1 may move a channel by 60 or more.
+
+**The two bodies number arguments independently**: argument 80 is
+`CraniumAsymmetryX` on the female table but `HeadWidth` on the male, and fifteen
+such collisions exist. A preset exported for one body and rebuilt against the
+other's indices would move a different control, so the tables are kept per-body
+and a test asserts they stay distinct.
+
+The male table is **not verified end to end**: this machine has no male head or
+skeleton assets, so only the female path was exercised against real geometry.
+
 The female creator's eye axes resolve as follows: spacing 150, height 149,
 angle 152, size 151, droop 154 and overhang 153. These are expression argument
 indices, not creator-control numbers.

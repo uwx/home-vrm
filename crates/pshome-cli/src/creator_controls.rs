@@ -75,3 +75,48 @@ pub(crate) const CONTROLS: &[Control] = &[
     (81, "CheekShape", &[214], &[220]),
     (106, "RaceNewAsian", &[32], &[40, 41]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// Controls must be unique, and every one of them must name at least one
+    /// argument for each body, or the picker builds a slider that cannot move.
+    #[test]
+    fn every_control_has_arguments_for_both_bodies() {
+        let mut seen = BTreeSet::new();
+        for (id, name, male, female) in CONTROLS {
+            assert!(seen.insert(*id), "control {id} ({name}) listed twice");
+            assert!(!male.is_empty(), "{name} has no male argument");
+            assert!(!female.is_empty(), "{name} has no female argument");
+        }
+    }
+
+    /// The two bodies number their arguments independently: what is 80 on the
+    /// female table is CraniumAsymmetryX, but on the male it is HeadWidth. A
+    /// preset exported for one body and rebuilt with the other's indices would
+    /// move a different control, so the tables must never be shared by position.
+    #[test]
+    fn argument_numbers_differ_between_bodies() {
+        let mut by_female: BTreeMap<usize, &str> = BTreeMap::new();
+        let mut differ = 0;
+        for (_, name, male, female) in CONTROLS {
+            for a in female.iter() {
+                by_female.entry(*a).or_insert(*name);
+            }
+            for a in male.iter() {
+                if let Some(other) = by_female.get(a) {
+                    if *other != *name {
+                        differ += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            differ > 0,
+            "the bodies appear to share argument numbering; if that ever becomes \
+             true the per-body tables are redundant"
+        );
+    }
+}
