@@ -936,6 +936,34 @@ mod tests {
         assert!(peak < 0.10, "jaw open moved a vertex {peak} m");
     }
 
+    /// The male rig must resolve its own handles. A regression here leaves the
+    /// male face inert while the female one works, which is exactly the shape of
+    /// the bug this caught.
+    #[test]
+    fn male_channels_resolve_against_the_male_rig() {
+        let sex = Sex::Male;
+        let rig = crate::rig::Rig::for_avatar_id(0xDE082E6B).expect("male head rig");
+        let mut f = FaceEval::new(sex);
+        f.set_scalar(129, 1.0);
+        f.evaluate(sex);
+        let named = f.joint_channels_named(sex, &rig);
+        assert!(!named.is_empty(), "male arg 129 resolved no bone");
+        let names: Vec<&str> = named.iter().map(|(_, b, _, _)| rig.name(*b)).collect();
+        assert!(names.contains(&"FACE_scale_mod"), "got {names:?}");
+
+        let mut sk = crate::skn::Skeleton {
+            id: 0xDE082E6B,
+            bones: (0..rig.len())
+                .map(|_| crate::skn::BoneXform {
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                    trans: [0.0, 0.1, 0.0],
+                    scale: [1.0; 3],
+                })
+                .collect(),
+        };
+        assert!(f.apply_to_skeleton(&mut sk, sex, &rig) > 0, "male skeleton not deformed");
+    }
+
     #[test]
     fn blink_is_not_a_scalar_expression() {
         // Blink drives a joint, so no scalar input should move its morph target.

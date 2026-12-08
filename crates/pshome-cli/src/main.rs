@@ -590,7 +590,7 @@ fn finish_export(
     name: Option<String>,
     do_tpose: bool,
     pivot: tpose::Pivot,
-    look: textures::Look,
+    mut look: textures::Look,
     game_dir: Option<PathBuf>,
 ) -> ExitCode {
     // VRM fixes the humanoid parent-child relationships. Failing here beats
@@ -2376,7 +2376,7 @@ fn assemble_and_export(
     name: Option<String>,
     do_tpose: bool,
     pivot: tpose::Pivot,
-    look: textures::Look,
+    mut look: textures::Look,
     game_dir: Option<PathBuf>,
 ) -> ExitCode {
     // Body width is baked into the bind pose, so it goes first: before the head is
@@ -2386,6 +2386,15 @@ fn assemble_and_export(
         let weights = pshome_format::body::width_weights(look.body_width);
         let n: usize = models.iter_mut().map(|m| pshome_format::body::apply(m, &weights)).sum();
         println!("body      width {:+.0}% applied to {n} element(s)", look.body_width * 100.0);
+    }
+
+    // The expression set must match the body being exported. `Look` cannot know
+    // the sex when it parses `--face` and defaults to female, so a male export
+    // silently evaluated the female formulas - whose handles do not exist in the
+    // male rig, leaving every male control inert.
+    match rig.gender {
+        Gender::Male => look.face_sex = pshome_format::face_eval::Sex::Male,
+        Gender::Female => look.face_sex = pshome_format::face_eval::Sex::Female,
     }
 
     // Facial expressions: evaluate the game's own formulas for the chosen

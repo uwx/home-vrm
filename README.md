@@ -1187,8 +1187,17 @@ such collisions exist. A preset exported for one body and rebuilt against the
 other's indices would move a different control, so the tables are kept per-body
 and a test asserts they stay distinct.
 
-The male table is **not verified end to end**: this machine has no male head or
-skeleton assets, so only the female path was exercised against real geometry.
+The male table is now verified against real geometry: the male head, body and
+face skeletons are fetchable from the depot (`build 00000000-00000000-00000000-01090000`
+resolves them under `CHARACTERS_V2/MALE/MALE01` and `depot/rigm`).
+
+Fixing that exposed a second bug: `Look::face_sex` defaults to female and nothing
+derived it from the skeleton, so a **male export evaluated the female expression
+set**. Its handles do not exist in the male rig, so every male control was inert -
+the export reported "0 bones moved" and the geometry never changed. The export now
+takes the sex from the chosen head rig. With that, male preset 3 applies 4 morph
+weights across 4 elements and moves 39 bones, and a single male joint control moves
+the geometry along the axis it targets (FACE_scale_mod on Z: -2.15%).
 
 The female creator's eye axes resolve as follows: spacing 150, height 149,
 angle 152, size 151, droop 154 and overhang 153. These are expression argument
