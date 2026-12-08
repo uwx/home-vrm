@@ -388,6 +388,159 @@ fn fnv1a64(b: &[u8]) -> u64 {
     h
 }
 
+/// `bar <archive> <hash> [-o out.agf]` - dump one archive entry by hash.
+///
+/// Makeup masks have no stored path: they are addressed by hash alone, so there
+/// is no other way to look at them.
+/// `mask <file.agf>...` - describe each makeup mask's shape.
+///
+/// The masks have no stored names, so the only way to tell a cheek layer from a
+/// wrinkle relief map is to measure it: how much of the face it covers, whether
+/// coverage is symmetric about the vertical midline, and which rows it occupies.
+fn inspect_mask(args: &[String]) -> ExitCode {
+    println!("{:<14} {:>8} {:>7} {:>8} {:>8}  rows", "mask", "cover", "balance", "top%", "rows");
+    for path in args.iter().filter(|a| !a.starts_with('-')) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                continue;
+            }
+        };
+        let m = match pshome_format::agf::parse(&bytes) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                continue;
+            }
+        };
+        let (w, h) = (m.width as usize, m.height as usize);
+        // Coverage is the green channel: the four identified layers read it.
+        let mut cov = 0usize;
+        let mut left = 0usize;
+        let mut right = 0usize;
+        let mut row_lo = h;
+        let mut row_hi = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                let i = m.indices[y * w + x] as usize;
+                let g = m.palette.get(i).map(|p| p[2]).unwrap_or(0);
+                if g > 8 {
+                    cov += 1;
+                    if x < w / 2 {
+                        left += 1;
+                    } else {
+                        right += 1;
+                    }
+                    row_lo = row_lo.min(y);
+                    row_hi = row_hi.max(y);
+                }
+            }
+        }
+        let balance = if left.max(right) == 0 {
+            1.0
+        } else {
+            left.min(right) as f32 / left.max(right) as f32
+        };
+        let name = std::path::Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("?");
+        if let Some(dir) = args
+            .windows(2)
+            .find(|w| w[0] == "-o")
+            .map(|w| std::path::PathBuf::from(&w[1]))
+        {
+            // Paint the mask flat so its shape can be looked at.
+            let mut rgba = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let i = m.indices[y * w + x] as usize;
+                    let g = m.palette.get(i).map(|p| p[2]).unwrap_or(0);
+                    let o = (y * w + x) * 4;
+                    rgba[o] = g;
+                    rgba[o + 1] = g;
+                    rgba[o + 2] = g;
+                    rgba[o + 3] = 255;
+                }
+            }
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join(format!("{name}.png")), pshome_format::png::encode_rgba(w as u32, h as u32, &rgba));
+        }
+        println!(
+            "{name:<14} {:>6.2}% {:>8.2} {:>6.1}% {:>3}-{:<3}",
+            cov as f32 / (w * h) as f32 * 100.0,
+            balance,
+            (row_lo as f32 / h as f32) * 100.0,
+            row_lo,
+            row_hi
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn inspect_bar(args: &[String]) -> ExitCode {
+    let Some(path) = args.first() else {
+        eprintln!("usage: pshome-cli bar <archive.BAR> <hash> [-o out]");
+        return ExitCode::from(2);
+    };
+    let scanning = args.iter().any(|a| a == "--scan");
+    let hash = if scanning { 0 } else {
+        match args.get(1).and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()) {
+            Some(h) => h,
+            None => {
+                eprintln!("hash must be hex, e.g. 0xad45adfc");
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let archive = match pshome_format::bar::Bar::open(path) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // `--scan` walks every entry and reports the ones that are AGF masks. The
+    // archive compresses every entry, so a signature search over the raw file
+    // finds nothing and only the reader can say.
+    if scanning {
+        let mut found = 0usize;
+        for h in archive.hashes() {
+            let Ok(Some(bytes)) = archive.read_hash(h) else { continue };
+            if bytes.len() >= 12 && &bytes[..4] == b"AGF\0" {
+                let w = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+                let hh = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+                println!("{h:08x}  {w}x{hh}  {} bytes", bytes.len());
+                found += 1;
+            }
+        }
+        println!("{found} AGF entries");
+        return ExitCode::SUCCESS;
+    }
+    let bytes = match archive.read_hash(hash) {
+        Ok(Some(b)) => b,
+        Ok(None) => {
+            eprintln!("no entry {hash:08x}");
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(out) = args.windows(2).find(|w| w[0] == "-o").map(|w| &w[1]) {
+        if let Err(e) = std::fs::write(out, &bytes) {
+            eprintln!("cannot write {out}: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("wrote {out} ({} bytes)", bytes.len());
+        return ExitCode::SUCCESS;
+    }
+    println!("{hash:08x}  {} bytes  magic {:?}", bytes.len(), &bytes[..4.min(bytes.len())]);
+    ExitCode::SUCCESS
+}
+
 fn inspect_dds(args: &[String]) -> ExitCode {
     let mut path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
@@ -2701,6 +2854,12 @@ fn main() -> ExitCode {
         }
         if args[0] == "dds" {
             return inspect_dds(&args[1..]);
+        }
+        if args[0] == "bar" {
+            return inspect_bar(&args[1..]);
+        }
+        if args[0] == "mask" {
+            return inspect_mask(&args[1..]);
         }
         if args[0] == "vrm" {
             return export_vrm(&args[1..]);

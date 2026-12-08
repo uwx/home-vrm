@@ -28,6 +28,12 @@ impl Bar {
     }
 
     /// The file name this archive was opened from, when it came from disk.
+    /// Every entry hash, in no particular order. Needed to enumerate an archive
+    /// whose entries have no stored paths.
+    pub fn hashes(&self) -> Vec<u32> {
+        self.entries.keys().copied().collect()
+    }
+
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
