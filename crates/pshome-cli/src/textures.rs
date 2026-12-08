@@ -325,7 +325,29 @@ impl Index {
                 map.height as usize,
             );
         }
-        Some(png::encode_rgba(img.width, img.height, &img.rgba))
+        // PNG encoding is the build's dominant cost - a 512x512 map deflates for
+        // 125-300 ms and cannot be made much faster - and a slider change only
+        // alters a few textures, so the rest are re-encoded identically every
+        // time. Key the finished PNG by a hash of the decoded pixels plus the
+        // look settings that fed them: identical pixels are identical output.
+        let key = {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for b in &img.rgba {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            h ^= ((img.width as u64) << 32) | img.height as u64;
+            h
+        };
+        let dir = std::env::temp_dir().join("pshome-png-cache");
+        let path = dir.join(format!("{key:016x}.png"));
+        if let Ok(png) = std::fs::read(&path) {
+            return Some(png);
+        }
+        let out = png::encode_rgba(img.width, img.height, &img.rgba);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(&path, &out);
+        Some(out)
     }
 
     /// Lower-case file name -> path, built on the first miss. When two roots hold

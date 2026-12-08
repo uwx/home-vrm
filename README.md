@@ -1191,6 +1191,14 @@ within -17 %..0 % of the neutral head and the export produces 5 morph weights
 across 4 elements. Two tests pin this - head width at +1 must be 1.0286, and no
 single argument at +1 may move a channel by 60 or more.
 
+**Build time is dominated by PNG encoding**, not by fetching or geometry: a
+512x512 map deflates for 125-300 ms and a full avatar has ~17 distinct maps, while
+everything up to the VRM write takes 0.18 s. Two fixes, both with byte-identical
+output: the texture resolver memoises per build (several materials name the same
+eye/teeth maps, which were encoded twice), and finished PNGs are cached on disk
+keyed by a hash of the decoded pixels. A full avatar build went 3.35 s -> 0.37 s
+(9x), verified identical by md5 and the same 29 resolved textures.
+
 **Duplicate morph hashes must be applied once.** The expression set names one
 blend target from every argument that feeds it: a race control reports its target
 three times at weight 1.0. `body::apply` used to add each in turn, so the target

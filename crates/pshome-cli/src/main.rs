@@ -642,6 +642,13 @@ fn finish_export(
     };
     let hit = std::cell::Cell::new(0usize);
     let missing_names = std::cell::RefCell::new(std::collections::BTreeSet::<String>::new());
+    // PNG encoding dominates a build: a 512x512 map costs 125-300 ms because the
+    // whole thing is deflated. Several materials name the same texture (the eye
+    // and teeth maps appear twice), and the glTF builder's own cache cannot help
+    // because it only sees the finished bytes. Memoising here turns each distinct
+    // texture into one encode per build.
+    let encoded: std::cell::RefCell<std::collections::HashMap<(String, Option<String>), Vec<u8>>> =
+        Default::default();
     let mut index = textures::Index::new(search.clone()).with_look(look);
     if let Some(dir) = &game_dir {
         index = index.with_game_dir(dir);
@@ -654,8 +661,14 @@ fn finish_export(
                 missing_names.borrow_mut().insert(pshome_format::shared::basename(a));
             }
         }
+        let key = (n.to_string(), a.map(str::to_string));
+        if let Some(png) = encoded.borrow().get(&key) {
+            hit.set(hit.get() + 1);
+            return Some(png.clone());
+        }
         match index.resolve(n, a) {
             Some(png) => {
+                encoded.borrow_mut().insert(key, png.clone());
                 hit.set(hit.get() + 1);
                 Some(png)
             }
