@@ -78,6 +78,12 @@
     <div class="filters">
       <input id="search" type="search" placeholder="Search name or uuid…" autocomplete="off">
       <div class="row">
+        <label class="toggle">Body
+          <select id="gender">
+            <option value="female" selected>female</option>
+            <option value="male">male</option>
+          </select>
+        </label>
         <label class="toggle"><input type="checkbox" id="allg"> show all genders</label>
         <label class="toggle">T-pose pivot
           <select id="pivot">
@@ -123,7 +129,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, hair: null, brow_style: null, eyes: null, body_width: 0, body_height: 0, presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [], creatorControls: [], creatorValues: new Map() };
+const state = { items: [], byUuid: new Map(), selected: [], slot: null, query: '', rig: null, allGenders: false, pivot: 'upperarm', skin: 0, brow: null, hair: null, brow_style: null, eyes: null, body_width: 0, body_height: 0, gender: 'female', presetClothing: [], makeup: {}, makeupLayers: [], faceControls: [], creatorControls: [], creatorValues: new Map() };
 
 // --- viewer ---------------------------------------------------------------
 const view = $('#view');
@@ -176,56 +182,63 @@ resize();
 // --- data -----------------------------------------------------------------
 const SLOT_ORDER = ['Head','Outfits','Tors','Legs','Feet','Hands','Hair','Hat','Glasses','HeadPhones','FacialHair','JewelLeftEar','JewelRightEar','JewelBothEars'];
 
+// Apply one body's settings. Kept free-standing so a gender switch can refill
+// every control from the other body's half of /config without reloading the page.
+function applyConfig(cfg) {
+  state.rig = cfg.rig;
+  const defaults = cfg.defaults || [];
+  if (cfg.gender && cfg.gender !== 'unspecified') {
+    $('#count').dataset.gender = cfg.gender;
+  }
+  renderSkin(cfg.skin_tones || [], cfg.skin_anchors || []);
+  renderColours('#brow', '#browc', cfg.brow_palette || [], 'brow', cfg.brow_default);
+  // Hair's default swatch must be applied, so it is not treated as null.
+  renderColours('#hair', '#hairc', cfg.hair_palette || [], 'hair', cfg.hair_default, false);
+  state.hair = cfg.hair_default || null;
+  renderColours('#eyes', '#eyesc', cfg.eye_presets || [], 'eyes', cfg.eye_default);
+  // The styles this body has; "normal" is the default and is sent as nothing.
+  $('#browstyle').innerHTML = (cfg.brow_styles || []).map(s => `<option value="${s}"${s === cfg.brow_style_default ? ' selected' : ''}>${s}</option>`).join('');
+  renderFaceControls(cfg.creator_face_controls || []);
+  state.makeup = {};
+  state.makeupLayers = cfg.makeup || [];
+  $('#makeup').innerHTML = '';
+  $('#makeupro').hidden = !(state.makeupLayers.length && cfg.game_dir);
+  if (state.makeupLayers.length && cfg.game_dir) {
+    const box = $('#makeup');
+    const colours = { eyeliner: '#1a1010', eyeliner_upper: '#1a1010', eyeshadow: '#6b4a5c', lip_nose_band: '#b86055' };
+    for (const layer of state.makeupLayers) {
+      const b = document.createElement('button');
+      b.className = 'swatch'; b.dataset.name = layer.name; b.title = layer.name;
+      b.style.background = colours[layer.name] || '#888';
+      b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', () => {
+        const on = state.makeup[layer.name] ? 0 : 1;
+        if (on) state.makeup[layer.name] = 1; else delete state.makeup[layer.name];
+        b.setAttribute('aria-pressed', String(!!on));
+        scheduleBuild(0);
+      });
+      box.appendChild(b);
+    }
+  }
+  state.presetClothing = cfg.preset_clothing || [];
+  $('#preset').innerHTML = '<option value="">Choose a preset</option>';
+  $('#presetrow').hidden = !state.presetClothing.length;
+  for (const preset of state.presetClothing) {
+    const option = document.createElement('option');
+    option.value = String(preset.number);
+    option.textContent = `Preset ${preset.number}`;
+    $('#preset').appendChild(option);
+  }
+  return defaults;
+}
+
 async function load() {
   const [res, cfgRes] = await Promise.all([fetch('/manifest.json'), fetch('/config').catch(() => null)]);
   if (!res.ok) throw new Error('manifest ' + res.status);
   const m = await res.json();
   let defaults = [];
   if (cfgRes && cfgRes.ok) {
-    const cfg = await cfgRes.json();
-    state.rig = cfg.rig;
-    defaults = cfg.defaults || [];
-    if (cfg.gender && cfg.gender !== 'unspecified') {
-      $('#count').dataset.gender = cfg.gender;
-    }
-    renderSkin(cfg.skin_tones || [], cfg.skin_anchors || []);
-    renderColours('#brow', '#browc', cfg.brow_palette || [], 'brow', cfg.brow_default);
-    // Hair's default swatch must be applied, so it is not treated as null.
-    renderColours('#hair', '#hairc', cfg.hair_palette || [], 'hair', cfg.hair_default, false);
-    state.hair = cfg.hair_default || null;
-    renderColours('#eyes', '#eyesc', cfg.eye_presets || [], 'eyes', cfg.eye_default);
-    // The styles this body has; "normal" is the default and is sent as nothing.
-    $('#browstyle').innerHTML = (cfg.brow_styles || []).map(s => `<option value="${s}"${s === cfg.brow_style_default ? ' selected' : ''}>${s}</option>`).join('');
-    renderFaceControls(cfg.creator_face_controls || []);
-    state.makeupLayers = cfg.makeup || [];
-    if (state.makeupLayers.length && cfg.game_dir) {
-      $('#makeupro').hidden = false;
-      const box = $('#makeup');
-      const colours = { eyeliner: '#1a1010', eyeliner_upper: '#1a1010', eyeshadow: '#6b4a5c', lip_nose_band: '#b86055' };
-      for (const layer of state.makeupLayers) {
-        const b = document.createElement('button');
-        b.className = 'swatch'; b.dataset.name = layer.name; b.title = layer.name;
-        b.style.background = colours[layer.name] || '#888';
-        b.setAttribute('aria-pressed', 'false');
-        b.addEventListener('click', () => {
-          const on = state.makeup[layer.name] ? 0 : 1;
-          if (on) state.makeup[layer.name] = 1; else delete state.makeup[layer.name];
-          b.setAttribute('aria-pressed', String(!!on));
-          scheduleBuild(0);
-        });
-        box.appendChild(b);
-      }
-    }
-    state.presetClothing = cfg.preset_clothing || [];
-    if (state.presetClothing.length) {
-      $('#presetrow').hidden = false;
-      for (const preset of state.presetClothing) {
-        const option = document.createElement('option');
-        option.value = String(preset.number);
-        option.textContent = `Preset ${preset.number}`;
-        $('#preset').appendChild(option);
-      }
-    }
+    applyConfig((await cfgRes.json())[state.gender] || {});
   }
   state.items = m.items.filter(i => i.category === 'clothing' && i.zips && i.zips.length);
   for (const i of state.items) state.byUuid.set(i.uuid, i);
@@ -570,6 +583,7 @@ async function runBuild() {
         eyes: state.eyes,
         body_width: state.body_width,
         body_height: state.body_height,
+        gender: state.gender,
         makeup: Object.entries(state.makeup).map(([n, v]) => [n, v]),
         face: state.faceControls || []
       })
@@ -591,6 +605,32 @@ async function runBuild() {
 
 $('#search').addEventListener('input', (e) => { state.query = e.target.value; render(); });
 $('#allg').addEventListener('change', (e) => { state.allGenders = e.target.checked; renderChips(); render(); });
+// Switching body: the two genders have different rigs, so the item selection,
+// skin ramp, face controls and presets all have to be refilled before building.
+// Anything selected for the old body is dropped rather than carried across,
+// because those uuids do not exist for the new rig.
+$('#gender').addEventListener('change', async (e) => {
+  state.gender = e.target.value;
+  state.selected = [];
+  state.presetClothing = [];
+  $('#preset').value = '';
+  try {
+    const r = await fetch('/config');
+    const all = await r.json();
+    const cfg = all[state.gender] || {};
+    const defaults = applyConfig(cfg) || [];
+    // Select this body's starting outfit, in slot order. `selected` holds item
+    // objects, not uuids, and these defaults belong to the rig just switched to.
+    state.selected = defaults.map(u => state.byUuid.get(u))
+      .filter(it => it && (it.rigs || []).includes(state.rig));
+    renderChips();
+    render();
+    scheduleBuild(0);
+  } catch (err) {
+    status.className = 'bad';
+    status.textContent = 'switch failed: ' + err.message;
+  }
+});
 $('#pivot').addEventListener('change', (e) => { state.pivot = e.target.value; scheduleBuild(0); });
 $('#preset').addEventListener('change', (e) => {
   const preset = state.presetClothing.find(p => String(p.number) === e.target.value);

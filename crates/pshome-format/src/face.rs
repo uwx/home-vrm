@@ -228,8 +228,12 @@ pub fn shape_groups(sex: crate::face_eval::Sex) -> Vec<(&'static str, Vec<(u32, 
         "head", "eyes", "brow", "nose", "ears", "mouth", "chin", "cheeks", "jowls", "jaw",
         "neck", "face", "shape", "accessory", "other",
     ];
+    // The *head* rig for the sex: the shape sliders drive face bones, which live
+    // in the aux head skeleton, not the body. Male used to point at the female
+    // body (0x2DA3BC3F), whose bones share almost nothing with the face, so the
+    // male slider list collapsed to 2 groups.
     let avatar = match sex {
-        crate::face_eval::Sex::Male => 0x2DA3BC3F,
+        crate::face_eval::Sex::Male => 0xDE082E6B,
         crate::face_eval::Sex::Female => 0x8B2A7276,
     };
     let Some(rig) = crate::rig::Rig::for_avatar_id(avatar) else {
@@ -269,6 +273,27 @@ pub fn shape_groups(sex: crate::face_eval::Sex) -> Vec<(&'static str, Vec<(u32, 
 #[cfg(test)]
 mod control_tests {
     use super::*;
+
+    /// Both genders must resolve their own *head* rig. These ids were crossed and
+    /// then wrong: male pointed at the female body, which shares almost nothing
+    /// with the face, and the male slider list collapsed from 15 groups to 2.
+    #[test]
+    fn each_sex_builds_its_own_slider_list() {
+        for sex in [crate::face_eval::Sex::Male, crate::face_eval::Sex::Female] {
+            let groups = shape_groups(sex);
+            let sliders: usize = groups.iter().map(|(_, v)| v.len()).sum();
+            assert!(groups.len() >= 10, "{sex:?} gave only {} groups", groups.len());
+            assert!(sliders >= 40, "{sex:?} gave only {sliders} sliders");
+            // A slider that drives bones must be labelled with one, not left as a
+            // bare argument number - that is the signature of a failed rig lookup.
+            let labelled = groups
+                .iter()
+                .flat_map(|(_, v)| v.iter())
+                .filter(|(_, l)| !l.starts_with("arg "))
+                .count();
+            assert!(labelled >= 20, "{sex:?} labelled only {labelled} sliders");
+        }
+    }
 
 
     /// The table must not silently lose or duplicate an argument; the picker

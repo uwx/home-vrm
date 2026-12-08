@@ -858,6 +858,23 @@ the belly) and thin -7 mm, so the slider is asymmetric, as in the game. The delt
 are baked into the bind pose before anything else touches the geometry. Male
 chest 32 / 37 / 39 cm and waist 35 / 37 / 44 cm at thin / normal / fat.
 
+### Gender
+
+`serve` starts on one body but the picker can switch: the Body selector refills
+skin ramp, brow styles, face sliders, presets and item pool from `/config`, which
+now carries both genders, and each build passes `gender` through to the child
+(`build --gender male|female`). Both bodies' skeletons are embedded, so a switch
+needs no files on disk.
+
+**That switch exposed a real bug.** `face::shape_groups` picked the rig to probe by
+a match that was crossed and then wrong - male resolved the *female body*
+(`0x2DA3BC3F`), whose bones share almost nothing with the face. The male slider
+list collapsed to **2 groups** and the picker offered 4 face sliders instead of 26.
+Both sexes must resolve their own **head** aux rig (`0xDE082E6B` male,
+`0x8B2A7276` female); the slider groups drive face bones, not body bones. Corrected,
+each side yields 15 groups / 25-26 sliders, and `each_sex_builds_its_own_slider_list`
+fails with "Male gave only 2 groups" if the ids are crossed again.
+
 ### Body height
 
 `--body-height -100..100`. The customisation XML puts `BodyHeight` on the vertical

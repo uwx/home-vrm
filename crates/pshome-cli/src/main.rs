@@ -1243,12 +1243,14 @@ fn serve(args: &[String]) -> ExitCode {
     } else {
         Vec::new()
     };
-    let config_json = serde_json::json!({
-        "rig": gender_rig,
-        "gender": match gender_rig.as_deref() {
-            Some("00000000-00000000-00000010-00000001") => "female",
-            Some(_) => "male",
-            None => "unspecified",
+    let config_for = |gender: Gender| -> serde_json::Value { serde_json::json!({
+        "rig": match gender {
+            Gender::Female => "00000000-00000000-00000010-00000001",
+            Gender::Male => "00000000-00000000-00000010-00000000",
+        },
+        "gender": match gender {
+            Gender::Female => "female",
+            Gender::Male => "male",
         },
         // The head, bare hands/feet and starting clothes, in slot order, so the
         // picker opens on a complete avatar instead of an empty stage.
@@ -1324,6 +1326,11 @@ fn serve(args: &[String]) -> ExitCode {
             })
         })
         .collect::<Vec<_>>(),
+    }) };
+    // Both bodies, so the picker can switch without restarting the server.
+    let config_json = serde_json::json!({
+        "female": config_for(Gender::Female),
+        "male": config_for(Gender::Male),
     })
     .to_string()
     .into_bytes();
@@ -1530,13 +1537,26 @@ fn serve_build(
     argv.push(name.to_string());
     argv.push("-o".into());
     argv.push(dst.display().to_string());
-    if let Some(s) = skn {
-        argv.push("--skn".into());
-        argv.push(s.display().to_string());
-    }
-    if let Some(s) = head_skn {
-        argv.push("--head-skn".into());
-        argv.push(s.display().to_string());
+    // The body to build. A request-level gender wins over the server's startup
+    // skeleton, which is what lets the picker switch bodies; without either, the
+    // build falls back to the skeleton shipped with the item.
+    if let Some(g) = req.get("gender").and_then(|v| v.as_str()) {
+        match g {
+            "male" | "female" => {
+                argv.push("--gender".into());
+                argv.push(g.to_string());
+            }
+            other => return Err(format!("unknown gender {other:?}; use male or female")),
+        }
+    } else {
+        if let Some(s) = skn {
+            argv.push("--skn".into());
+            argv.push(s.display().to_string());
+        }
+        if let Some(s) = head_skn {
+            argv.push("--head-skn".into());
+            argv.push(s.display().to_string());
+        }
     }
     // T-pose pivot: "upperarm" folds the deltoid but keeps the arm height
     // correct; "shoulder" leaves the mesh clean but lifts the arms. Let the
@@ -1670,10 +1690,21 @@ fn build_from_depot(args: &[String]) -> ExitCode {
     let mut do_tpose = true;
     let mut pivot = tpose::Pivot::UpperArm;
     let mut look = textures::Look::default();
+    // Gender picks the embedded skeleton when no --skn is given, so the picker
+    // can switch bodies without a second server.
+    let mut gender: Option<Gender> = None;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--gender" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("male") | Some("m") => gender = Some(Gender::Male),
+                Some("female") | Some("f") => gender = Some(Gender::Female),
+                other => {
+                    eprintln!("--gender expects male|female, got {other:?}");
+                    return ExitCode::from(2);
+                }
+            },
             "--skn" => skn_path = it.next().map(PathBuf::from),
             "--head-skn" => head_skn_path = it.next().map(PathBuf::from),
             "--manifest" => manifest_path = it.next().map(PathBuf::from),
@@ -1841,15 +1872,22 @@ fn build_from_depot(args: &[String]) -> ExitCode {
         .iter()
         .map(|m| m.skeleton_id)
         .find(|id| pshome_format::rig::BODY_IDS.contains(id));
-    let (skn_bytes, skn_label) = match &skn_path {
-        Some(p) => match std::fs::read(p) {
+    let (skn_bytes, skn_label) = match (&skn_path, gender) {
+        // An explicit skeleton always wins; otherwise the requested gender's
+        // embedded skeleton, so one server can build either body.
+        (None, Some(g)) => {
+            let b = pshome_format::builtin::body(g).to_vec();
+            let label = format!("built-in {g:?} body");
+            (b, label)
+        }
+        (Some(p), _) => match std::fs::read(p) {
             Ok(b) => (b, p.display().to_string()),
             Err(e) => {
                 eprintln!("cannot read {}: {e}", p.display());
                 return ExitCode::FAILURE;
             }
         },
-        None => {
+        (None, None) => {
             let Some(want) = body_id else {
                 eprintln!("error: no body model among the given items");
                 return ExitCode::FAILURE;
@@ -1901,6 +1939,10 @@ fn build_from_depot(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
+        None if gender.is_some() => {
+            let g = gender.unwrap();
+            Some((pshome_format::builtin::head(g).to_vec(), format!("built-in {g:?} head")))
+        }
         None => head_id.and_then(|id| {
             find_skeleton(&skeleton_roots, id)
                 .map(|(b, p)| (b, format!("{} (shipped with the item)", p.display())))
