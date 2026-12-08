@@ -189,7 +189,9 @@ async function load() {
     }
     renderSkin(cfg.skin_tones || [], cfg.skin_anchors || []);
     renderColours('#brow', '#browc', cfg.brow_palette || [], 'brow', cfg.brow_default);
-    renderColours('#hair', '#hairc', cfg.hair_palette || [], 'hair', cfg.hair_default);
+    // Hair's default swatch must be applied, so it is not treated as null.
+    renderColours('#hair', '#hairc', cfg.hair_palette || [], 'hair', cfg.hair_default, false);
+    state.hair = cfg.hair_default || null;
     renderColours('#eyes', '#eyesc', cfg.eye_presets || [], 'eyes', cfg.eye_default);
     // The styles this body has; "normal" is the default and is sent as nothing.
     $('#browstyle').innerHTML = (cfg.brow_styles || []).map(s => `<option value="${s}"${s === cfg.brow_style_default ? ' selected' : ''}>${s}</option>`).join('');
@@ -273,7 +275,7 @@ function renderSkin(colours, anchors) {
  * Choosing the default swatch stores null (the build then uses its own default);
  * any other swatch stores its name, and a custom colour stores `#rrggbb`.
  */
-function renderColours(boxSel, inputSel, items, key, deflt) {
+function renderColours(boxSel, inputSel, items, key, deflt, defaultIsNull = true) {
   const box = $(boxSel), input = $(inputSel);
   box.textContent = '';
   const hex = (rgb) => '#' + rgb.map(c => c.toString(16).padStart(2, '0')).join('');
@@ -286,7 +288,10 @@ function renderColours(boxSel, inputSel, items, key, deflt) {
     b.title = it.name;
     b.setAttribute('aria-pressed', String(it.name === deflt));
     b.addEventListener('click', () => {
-      const v = it.name === deflt ? null : it.name;
+      // For brows the swatch named by `deflt` is the layer's own baked colour, so
+      // null means "leave it alone". Hair has no baked colour: untinted it is the
+      // raw grey atlas, so its default has to be sent or the hair renders grey.
+      const v = (defaultIsNull && it.name === deflt) ? null : it.name;
       if (state[key] === v) return;
       state[key] = v;
       press(it.name);
