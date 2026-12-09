@@ -280,15 +280,7 @@ impl FaceEval {
                     b.rot = quat_mul(b.rot, q);
                 }
                 ArgKind::Translation => b.trans[comp.min(2)] = v,
-                // A scale only means something about 1: the formulas that are
-                // genuine scales emit 1 + something (head width at +1 is 1.0286).
-                // A value at or near 0 is not a scale at all - it is another
-                // channel kind the descriptor table has not been labelled for, and
-                // assigning it collapses the bone's children. Arg 104's entry does
-                // exactly that (0.042 at v=0.21), which pinched the nose into a
-                // blade while leaving every other bone intact.
-                ArgKind::Scale if v > 0.5 => b.scale[comp.min(2)] = v,
-                ArgKind::Scale => {}
+                ArgKind::Scale => b.scale[comp.min(2)] = v,
                 ArgKind::Scalar => continue,
             }
             touched.insert(bone);
@@ -596,6 +588,8 @@ struct Cpu {
     code: &'static [u32],
     getter: u32,
     setter: u32,
+    /// The formula's scratch stack, written by `stw` and read back by `lfs`.
+    stack: std::cell::RefCell<std::collections::HashMap<u32, u32>>,
 }
 
 impl Cpu {
@@ -607,6 +601,7 @@ impl Cpu {
             code,
             getter: 0x808BE4,
             setter: 0x809B1C,
+            stack: Default::default(),
         }
     }
 
@@ -625,6 +620,10 @@ impl Cpu {
                 return w;
             }
         }
+        // The formula's own stack frame: constants it stored as data.
+        if let Some(&w) = self.stack.borrow().get(&(va & !3)) {
+            return w;
+        }
         0
     }
 
@@ -633,12 +632,36 @@ impl Cpu {
         (w >> (24 - 8 * (va & 3))) as u8
     }
 
-    fn write32(&self, _va: u32, _v: u32) {
-        // The formulas only write to their own stack frame, which this evaluator
-        // does not model: every value that survives is passed through the setter.
+    /// Store to the formula's own stack frame.
+    ///
+    /// The formulas keep a small scratch area on the stack and write constants
+    /// into it as *data* rather than loading them from `.rodata`. Ignoring those
+    /// stores left the frame reading as zeroes, which silently changed arithmetic:
+    /// NoseWidth's negative branch does `stw 0x3F80` (1.0f), `lfs`, then
+    /// `fmadds v, 0.2, 1.0`. With the store dropped the addend was 0, so a scale
+    /// came out as `0.2 v` instead of `1 + 0.2 v` and collapsed the bone.
+    ///
+    /// Only addresses outside the code and constant regions are kept, so a stray
+    /// store cannot corrupt either table.
+    fn write32(&self, va: u32, v: u32) {
+        if self.word(va).is_some() {
+            return;
+        }
+        if va.checked_sub(data::CONST_BASE)
+            .is_some_and(|off| data::CONST_WORDS.get(off as usize / 4).is_some())
+        {
+            return;
+        }
+        self.stack.borrow_mut().insert(va & !3, v);
     }
 
-    fn write8(&self, _va: u32, _v: u8) {}
+    fn write8(&self, va: u32, v: u8) {
+        // Byte stores are only used for the same scratch values.
+        let shift = 24 - 8 * (va & 3);
+        let cur = self.read32(va & !3);
+        let mask = !(0xffu32 << shift);
+        self.write32(va & !3, (cur & mask) | ((v as u32) << shift));
+    }
 }
 
 #[cfg(test)]
@@ -820,11 +843,10 @@ mod tests {
         f.evaluate(sex);
         f.apply_to_skeleton(&mut sk, sex, rig);
         let noseflare = rig.index_of("FACE_noseflare_mod").expect("bone");
-        assert!(
-            sk.bones[noseflare].scale[0] > 0.99,
-            "noseflare scaled to {}",
-            sk.bones[noseflare].scale[0]
-        );
+        // 1 + 0.2*0.21 = 1.042 - a genuine widening. Before the stack frame was
+        // modelled the addend was lost and this was 0.042.
+        let got = sk.bones[noseflare].scale[0];
+        assert!((got - 1.042).abs() < 1e-3, "noseflare scaled to {got}");
     }
 
     /// A joint channel names its bone by `~CRC32` handle, not by record index.
