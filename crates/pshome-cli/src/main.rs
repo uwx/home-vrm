@@ -1080,13 +1080,23 @@ fn serve(args: &[String]) -> ExitCode {
             let p = out_root.join("data").join("coredata.bar");
             p.is_file().then_some(p)
         });
-    let presets = if let Some(core) = &core_path {
-        let archive = match pshome_format::bar::Bar::open(core) {
-            Ok(archive) => archive,
+    // Presets are per body: the same 42 slots hold a female and a male character,
+    // and their clothing is a different set of item ids. Selecting by the body
+    // being described, not by the server's startup gender, is what stops the male
+    // menu from listing the female outfit ids.
+    let core_archive = match &core_path {
+        Some(core) => match pshome_format::bar::Bar::open(core) {
+            Ok(archive) => Some(archive),
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
+        },
+        None => None,
+    };
+    let presets_for = |gender: Gender| -> Vec<serde_json::Value> {
+        let Some(archive) = &core_archive else {
+            return Vec::new();
         };
         let mut presets = Vec::new();
         for number in 1..=42 {
@@ -1094,7 +1104,7 @@ fn serve(args: &[String]) -> ExitCode {
                 Ok(preset) => preset,
                 Err(e) => {
                     eprintln!("error: preset {number}: {e}");
-                    return ExitCode::FAILURE;
+                    continue;
                 }
             };
             if preset.gender == Some(gender) {
@@ -1139,8 +1149,6 @@ fn serve(args: &[String]) -> ExitCode {
             }
         }
         presets
-    } else {
-        Vec::new()
     };
     let config_for = |gender: Gender| -> serde_json::Value { serde_json::json!({
         "rig": match gender {
@@ -1154,7 +1162,7 @@ fn serve(args: &[String]) -> ExitCode {
         // The head, bare hands/feet and starting clothes, in slot order, so the
         // picker opens on a complete avatar instead of an empty stage.
         "defaults": catalogue::defaults_for(gender).all(),
-        "preset_clothing": presets,
+        "preset_clothing": presets_for(gender),
         "creator_face_controls": creator_controls::CONTROLS.iter().map(|(id, name, male, female)| {
             serde_json::json!({
                 "id": id,
