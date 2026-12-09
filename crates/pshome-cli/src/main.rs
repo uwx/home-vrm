@@ -1245,7 +1245,20 @@ fn serve(args: &[String]) -> ExitCode {
         let dir = out_root.join("data");
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("config.json"), &config_json);
-        let _ = std::fs::copy(&manifest, dir.join("manifest.json"));
+        // Copy the manifest beside the page only when it is not already there.
+        // `std::fs::copy` truncates the destination before reading the source, so
+        // copying a file onto itself empties it: on Linux this turned an
+        // in-place build's manifest into a 0-byte file that Pages then served
+        // with Content-Length: 0. Windows refuses the same-path copy outright,
+        // which is why this only showed up on CI.
+        let dst_manifest = dir.join("manifest.json");
+        let same_file = std::fs::canonicalize(&manifest)
+            .ok()
+            .zip(std::fs::canonicalize(&dst_manifest).ok())
+            .is_some_and(|(a, b)| a == b);
+        if !same_file {
+            let _ = std::fs::copy(&manifest, &dst_manifest);
+        }
         println!("web       {}/config.json", dir.display());
         if web_only {
             return ExitCode::SUCCESS;
