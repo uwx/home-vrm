@@ -40,8 +40,11 @@ jobs:
         with:
           version: latest
 
+      # Invoked through bash rather than executed directly: this repo is developed
+      # on Windows, which cannot hold the execute bit, so a future edit can drop it
+      # and a direct call would fail with "Permission denied".
       - name: Build bundle
-        run: ./tools/build-web.sh
+        run: bash tools/build-web.sh
 
       # Pages serves from a subpath (`/<repo>/`), and the page already uses
       # relative URLs for its wasm and data, so nothing needs rewriting.

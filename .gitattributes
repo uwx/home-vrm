@@ -1,0 +1,4 @@
+# Shell scripts must use LF regardless of the host's core.autocrlf: a CRLF script
+# fails on Linux with "\r: command not found", which is exactly what a Windows
+# checkout would otherwise ship to the Pages workflow.
+*.sh text eol=lf
