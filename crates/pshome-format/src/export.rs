@@ -106,8 +106,17 @@ pub fn run(input: Input<'_>) -> Result<Exported, String> {
     // place before anything reads a position.
     if look.body_height != 0.0 {
         let s = body::apply_height(&mut skeleton, look.body_height);
+        // The skeleton alone is not enough: vertices are baked in bind space and
+        // reach the skeleton only through skin weights, and the T-pose rebake
+        // carries arm rotations rather than a uniform scale. Scaling the mesh here
+        // keeps the body, the clothes and the head in one space - without it the
+        // head dropped into the collar and the neck disappeared.
+        let n: usize = models
+            .iter_mut()
+            .map(|m| body::scale_vertices(m, s))
+            .sum();
         log.push(format!(
-            "body      height {:+.0}% -> scale {s:.4}",
+            "body      height {:+.0}% -> scale {s:.4} on {n} element(s)",
             look.body_height * 100.0
         ));
     }

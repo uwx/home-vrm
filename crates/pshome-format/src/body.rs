@@ -66,6 +66,41 @@ pub fn apply_height(sk: &mut crate::skn::Skeleton, height: f32) -> f32 {
     s
 }
 
+/// Scale the baked vertex positions and normals of a model by `s`.
+///
+/// [`apply_height`] moves the skeleton, but a mesh's vertices are baked in bind
+/// space and only reach the skeleton through skin weights. The T-pose rebake
+/// applies arm-rotation deltas only ([`crate::tpose`] `delta_for`), so it cannot
+/// carry a uniform scale, and with `--no-tpose` nothing touches the vertices at
+/// all. Without this, raising the height slider moved the head (which is rebased
+/// into body space at attach time) while the clothes and skin stayed put - the
+/// head sank into the collar and the neck vanished.
+///
+/// Normals stay unit length under a uniform scale, so they are left alone.
+/// Returns how many elements changed.
+pub fn scale_vertices(mdl: &mut Mdl, s: f32) -> usize {
+    if s == 1.0 {
+        return 0;
+    }
+    let mut changed = 0;
+    for e in &mut mdl.elements {
+        let Some(pos) = e
+            .streams
+            .iter_mut()
+            .find(|st| st.name_hash == attr::POSITION && st.components_per_vertex() == 3)
+        else {
+            continue;
+        };
+        for v in pos.data.chunks_exact_mut(3) {
+            v[0] *= s;
+            v[1] *= s;
+            v[2] *= s;
+        }
+        changed += 1;
+    }
+    changed
+}
+
 /// Add `weight x delta` to the positions of every element that carries a target
 /// with that name hash. Returns how many elements changed. A target index past the
 /// element's vertices is ignored rather than trusted.
@@ -271,6 +306,33 @@ mod tests {
         let before = sk.bones[0].trans;
         apply_height(&mut sk, 0.0);
         assert_eq!(sk.bones[0].trans, before);
+    }
+
+    /// Height scales the skeleton *and* the baked vertices. Scaling only the
+    /// skeleton left the clothes and skin at full size while the head - which is
+    /// rebased into body space when it attaches - dropped to the scaled position,
+    /// so it sank into the collar and the neck disappeared.
+    #[test]
+    fn height_scales_the_vertices_with_the_skeleton() {
+        let mut m = mdl(vec![element(Vec::new())]);
+        // Rewrite position data directly: one vertex at y = 1.0.
+        m.elements[0].num_vertices = 1;
+        m.elements[0]
+            .streams
+            .iter_mut()
+            .find(|s| s.name_hash == attr::POSITION)
+            .unwrap()
+            .data = vec![0.0, 1.0, 0.0];
+
+        assert_eq!(scale_vertices(&mut m, 1.0), 0, "identity is a no-op");
+        assert_eq!(scale_vertices(&mut m, 0.9), 1);
+        let y = m.elements[0]
+            .streams
+            .iter()
+            .find(|s| s.name_hash == attr::POSITION)
+            .unwrap()
+            .data[1];
+        assert!((y - 0.9).abs() < 1e-6, "y = {y}");
     }
 
     #[test]
