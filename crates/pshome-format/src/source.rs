@@ -76,16 +76,30 @@ impl Tree {
     pub fn get_by_name(&self, name: &str) -> Option<&[u8]> {
         let want = norm(name);
         let base = want.rsplit('/').next().unwrap_or(&want);
-        let mut hit = None;
+        // The same shared map is often shipped by more than one archive - the male
+        // head skin lives in both the head rig object and the eye object - so a
+        // second match is normal, not an error. Identical bytes make the choice
+        // meaningless, and the shortest key keeps it deterministic. A genuine
+        // conflict (same name, different bytes) still returns None: guessing there
+        // would paint the wrong map.
+        let mut hit: Option<(&String, &Vec<u8>)> = None;
         for (k, v) in &self.files {
-            if k.rsplit('/').next() == Some(base) {
-                if hit.is_some() {
-                    return None;
+            if k.rsplit('/').next() != Some(base) {
+                continue;
+            }
+            match hit {
+                Some((bk, bv)) => {
+                    if bv.as_slice() != v.as_slice() {
+                        return None;
+                    }
+                    if k.len() < bk.len() {
+                        hit = Some((k, v));
+                    }
                 }
-                hit = Some(v.as_slice());
+                None => hit = Some((k, v)),
             }
         }
-        hit
+        hit.map(|(_, v)| v.as_slice())
     }
 
     pub fn len(&self) -> usize {
@@ -135,16 +149,21 @@ mod tests {
         assert_eq!(t.get_by_suffix("characters_v2/female/a.dds"), Some(&b"x"[..]));
     }
 
+    /// A shared map shipped by several archives resolves as long as the copies
+    /// agree. The male head skin is in both the head rig object and the eye
+    /// object; treating that as ambiguous left the head untextured.
     #[test]
-    fn a_bare_name_resolves_only_when_unique() {
+    fn a_bare_name_resolves_across_identical_copies() {
         let mut t = Tree::new();
         t.insert("a/x.dds", b"1".to_vec());
         assert_eq!(t.get_by_name("x.dds"), Some(&b"1"[..]));
-        // A second file with the same leaf name makes the bare lookup ambiguous,
-        // and returning either one would be a guess.
-        t.insert("b/x.dds", b"2".to_vec());
+        t.insert("much/longer/b/x.dds", b"1".to_vec());
+        assert_eq!(t.get_by_name("x.dds"), Some(&b"1"[..]));
+        // A conflict - same name, different bytes - is a genuine guess.
+        t.insert("c/x.dds", b"2".to_vec());
         assert_eq!(t.get_by_name("x.dds"), None);
-        // The full path still works.
+        // The full path still works either way.
         assert_eq!(t.get("a/x.dds"), Some(&b"1"[..]));
+        assert_eq!(t.get("c/x.dds"), Some(&b"2"[..]));
     }
 }

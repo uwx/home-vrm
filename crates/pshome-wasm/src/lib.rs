@@ -360,62 +360,6 @@ impl Session {
         }
     }
 
-    /// The head skeleton after the joint deform, one line per bone, for comparing
-    /// against the CLI's.
-    pub fn deform_dump(&self, opts_json: &str) -> String {
-        let o: Options = match serde_json::from_str(opts_json) {
-            Ok(o) => o,
-            Err(e) => return format!("err {e}"),
-        };
-        let sex = match o.gender.as_deref() {
-            Some("male") => pshome_format::face_eval::Sex::Male,
-            _ => pshome_format::face_eval::Sex::Female,
-        };
-        let hbytes = match o.gender.as_deref() {
-            Some("male") => pshome_format::builtin::head(pshome_format::rig::Gender::Male),
-            _ => pshome_format::builtin::head(pshome_format::rig::Gender::Female),
-        };
-        let hrig: &'static pshome_format::rig::Rig = match pshome_format::skn::header_id(hbytes)
-            .ok()
-            .and_then(pshome_format::rig::Rig::for_avatar_id)
-        {
-            Some(r) => r,
-            None => return "no head rig".into(),
-        };
-        let mut hsk = match pshome_format::skn::parse_with_rig(hbytes, hrig) {
-            Ok(s) => s,
-            Err(e) => return format!("err {e}"),
-        };
-        let mut e = pshome_format::face_eval::FaceEval::new(sex);
-        for &(k, v) in &o.face {
-            e.set_scalar(k, v);
-        }
-        e.evaluate(sex);
-        e.apply_to_skeleton(&mut hsk, sex, hrig);
-        let mut out = Vec::new();
-        for (i, b) in hsk.bones.iter().enumerate() {
-            out.push(format!(
-                "{i} {} rot={:?} trans={:?} scale={:?}",
-                hrig.name(i),
-                b.rot,
-                b.trans,
-                b.scale
-            ));
-        }
-        out.join("\n")
-    }
-
-
-
-    /// The models loaded, as `skeleton_id: element vertex counts`.
-    pub fn model_names(&self) -> String {
-        let mut out = Vec::new();
-        for m in &self.models {
-            let counts: Vec<u32> = m.elements.iter().map(|e| e.num_vertices).collect();
-            out.push(format!("{:08X}: {:?}", m.skeleton_id, counts));
-        }
-        out.join("\n")
-    }
 
 }
 
