@@ -992,6 +992,9 @@ fn serve(args: &[String]) -> ExitCode {
     let mut gender_set = false;
     let mut port: u16 = 8080;
     let mut out_root = PathBuf::from("out");
+    // Write the page's data files and exit, so a build can emit them without
+    // binding a port.
+    let mut web_only = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1005,6 +1008,7 @@ fn serve(args: &[String]) -> ExitCode {
             },
             "--skn" => skn = it.next().map(PathBuf::from),
             "--head-skn" => head_skn = it.next().map(PathBuf::from),
+            "--web-only" => web_only = true,
             "--gender" => match it.next().map(|s| s.to_ascii_lowercase()).as_deref() {
                 Some("male") | Some("m") => {
                     gender = Gender::Male;
@@ -1065,8 +1069,19 @@ fn serve(args: &[String]) -> ExitCode {
     // The catalogue marks each item with one of two rig uuids. Verified against
     // depot models: every `Male01_*` item carries …-00000010-00000000 and every
     // `Female01_*` item …-00000010-00000001.
-    let presets = if let Some(dir) = &game_dir {
-        let archive = match pshome_format::bar::Bar::open(dir.join("COREDATA.BAR")) {
+    // Where COREDATA.BAR comes from: the game directory when given, otherwise the
+    // copy bundled beside the page, so `--web-only` can emit the presets and the
+    // makeup menu for a published build that has no install.
+    let core_path = game_dir
+        .as_ref()
+        .map(|d| d.join("COREDATA.BAR"))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let p = out_root.join("data").join("coredata.bar");
+            p.is_file().then_some(p)
+        });
+    let presets = if let Some(core) = &core_path {
+        let archive = match pshome_format::bar::Bar::open(core) {
             Ok(archive) => archive,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -1153,7 +1168,11 @@ fn serve(args: &[String]) -> ExitCode {
             .iter()
             .map(|m| serde_json::json!({ "name": m.name }))
             .collect::<Vec<_>>(),
-        "game_dir": game_dir.as_ref().map(|d| d.display().to_string()),
+        // Whether the build had the game archives, which is what decides if the
+        // makeup layers can be painted. The path itself must not leak into a
+        // published page: the bundle ships its own COREDATA.BAR, so the absolute
+        // directory is meaningless there and local to the machine that built it.
+        "has_core_data": core_path.is_some(),
         // Skin tone swatches for this body, as sRGB. Index 0 is the original maps;
         // `skin_anchors` are the tones that are Home's own baked ones.
         "skin_tones": (0..pshome_format::skin::TONES)
@@ -1228,6 +1247,9 @@ fn serve(args: &[String]) -> ExitCode {
         let _ = std::fs::write(dir.join("config.json"), &config_json);
         let _ = std::fs::copy(&manifest, dir.join("manifest.json"));
         println!("web       {}/config.json", dir.display());
+        if web_only {
+            return ExitCode::SUCCESS;
+        }
     }
 
     let listener = match TcpListener::bind(("127.0.0.1", port)) {

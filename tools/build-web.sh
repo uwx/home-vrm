@@ -2,49 +2,49 @@
 # Build the standalone web bundle.
 #
 # Produces web/ ready to serve as static files: the wasm module, the page, and
-# the two datasets that are not on HuggingFace. Nothing here runs a server - the
-# page builds avatars entirely in the browser.
+# its data. Nothing here runs a server - the page builds avatars entirely in the
+# browser.
 #
-#   ./tools/build-web.sh [COREDATA.BAR]
+#   ./tools/build-web.sh
+#
+# COREDATA.BAR and manifest.json are committed, so no game install is needed.
+# config.json is generated from them by the CLI rather than checked in, so it can
+# never drift from the manifest it describes.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-cargo=(cargo)
 if ! command -v wasm-pack >/dev/null 2>&1; then
     echo "wasm-pack not found; install with: cargo install wasm-pack" >&2
     exit 1
 fi
 
+for f in web/data/coredata.bar web/data/manifest.json; do
+    if [ ! -f "$f" ]; then
+        echo "error: $f is missing." >&2
+        case "$f" in
+            *coredata.bar) echo "       copy it from a retail install: NPIA00010/USRDIR/COREDATA.BAR" >&2 ;;
+            *manifest.json) echo "       generate it: pshome-cli manifest <mapped-objects-dir> -o web/data/manifest.json" >&2 ;;
+        esac
+        exit 1
+    fi
+done
+
 echo "==> wasm"
-wasm-pack build --release --target web --out-dir ../../web/pkg --no-typescript \
-    --manifest-path crates/pshome-wasm/Cargo.toml
+# Run inside the crate: wasm-pack's --manifest-path does not accept a workspace
+# member that has no [package] of its own at the root.
+(cd crates/pshome-wasm && wasm-pack build --release --target web \
+    --out-dir ../../web/pkg --no-typescript)
 
-# COREDATA.BAR carries the character presets and the makeup masks. It is not on
-# the depot, so the bundle must ship it.
-coredata="${1:-I:/Home/NPIA00010/USRDIR/COREDATA.BAR}"
-if [ -f "$coredata" ]; then
-    echo "==> coredata"
-    cp "$coredata" web/data/coredata.bar
-else
-    echo "warning: $coredata not found; presets and makeup will be unavailable" >&2
-    echo "         pass the path as the first argument to include it" >&2
-fi
-
-# The catalogue manifest and the per-gender config are generated from the game's
-# own XML, so they are produced by the CLI rather than checked in at full size.
-if [ ! -f web/data/manifest.json ]; then
-    echo "error: web/data/manifest.json missing." >&2
-    echo "       generate it with: pshome-cli manifest <mapped-objects-dir> -o web/data/manifest.json" >&2
-    exit 1
-fi
-if [ ! -f web/data/config.json ]; then
-    echo "error: web/data/config.json missing." >&2
-    echo "       generate it with: pshome-cli serve --manifest web/data/manifest.json" >&2
-    echo "       --game-dir <USRDIR> --out web (it writes data/config.json), then stop it" >&2
-    exit 1
-fi
+echo "==> config"
+# `--web-only` writes the data files and exits instead of binding a port. The
+# bundled COREDATA.BAR supplies the presets and the makeup layer list, so the
+# game directory is not consulted.
+cargo run -q -p pshome-cli -- serve \
+    --manifest web/data/manifest.json \
+    --out web \
+    --web-only
 
 echo "==> done"
 du -sh web web/pkg web/data 2>/dev/null || true

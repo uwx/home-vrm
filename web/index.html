@@ -203,8 +203,8 @@ function applyConfig(cfg) {
   state.makeup = {};
   state.makeupLayers = cfg.makeup || [];
   $('#makeup').innerHTML = '';
-  $('#makeupro').hidden = !(state.makeupLayers.length && cfg.game_dir);
-  if (state.makeupLayers.length && cfg.game_dir) {
+  $('#makeupro').hidden = !(state.makeupLayers.length && cfg.has_core_data);
+  if (state.makeupLayers.length && cfg.has_core_data) {
     const box = $('#makeup');
     const colours = { eyeliner: '#1a1010', eyeliner_upper: '#1a1010', eyeshadow: '#6b4a5c', lip_nose_band: '#b86055' };
     for (const layer of state.makeupLayers) {
@@ -605,12 +605,22 @@ async function fetchZip(item) {
 async function sessionFor(items, gender) {
   await ready();
   const s = new Session(WASM_BASE);
+  // Every Session is new, so the archive has to be handed to each one; the bytes
+  // are fetched once and cached.
+  // COREDATA.BAR carries the character presets and the makeup masks. It is a
+  // retail game archive, so a published build may not ship it; without it the
+  // presets and makeup are simply absent and everything else still builds.
   if (!coreDataLoaded) {
-    const res = await fetch('data/coredata.bar');
-    if (!res.ok) throw new Error('bundled coredata.bar missing: ' + res.status);
-    s.set_core_data(new Uint8Array(await res.arrayBuffer()));
     coreDataLoaded = true;
+    try {
+      const res = await fetch('data/coredata.bar');
+      if (res.ok) coreDataBytes = new Uint8Array(await res.arrayBuffer());
+      else console.info('coredata.bar not bundled: presets and makeup unavailable');
+    } catch (e) {
+      console.info('coredata.bar not bundled:', e.message);
+    }
   }
+  if (coreDataBytes) s.set_core_data(coreDataBytes);
   for (const it of items) {
     s.add_archive(await fetchZip(it));
   }
@@ -655,6 +665,7 @@ async function buildFrom(items) {
 }
 
 let coreDataLoaded = false;
+let coreDataBytes = null;
 // Shared archives are large and used by every build, so they are kept for the
 // page's lifetime rather than re-fetched per selection.
 const sharedArchives = new Map();

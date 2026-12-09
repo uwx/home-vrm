@@ -1,0 +1,68 @@
+name: pages
+
+# Build the standalone web bundle and publish it to GitHub Pages.
+#
+# The page needs no server: `web/` is static, and every avatar is assembled in
+# the browser by the wasm module. The depot archives are fetched from HuggingFace
+# at runtime, so the deployment is just the page, its wasm, and the two data
+# files that repository carries.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push supersedes a queued one without
+# cancelling a run that is already publishing.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: latest
+
+      - name: Build bundle
+        run: ./tools/build-web.sh
+
+      # Pages serves from a subpath (`/<repo>/`), and the page already uses
+      # relative URLs for its wasm and data, so nothing needs rewriting.
+      - name: Assemble site
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp -r web/. _site/
+          # Source-only files that should not be published.
+          rm -rf _site/pkg/.gitignore
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
