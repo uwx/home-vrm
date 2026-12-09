@@ -104,22 +104,6 @@ pub fn run(input: Input<'_>) -> Result<Exported, String> {
 
     // Body height moves bone offsets; body width moves vertices. Both must be in
     // place before anything reads a position.
-    if look.body_height != 0.0 {
-        let s = body::apply_height(&mut skeleton, look.body_height);
-        // The skeleton alone is not enough: vertices are baked in bind space and
-        // reach the skeleton only through skin weights, and the T-pose rebake
-        // carries arm rotations rather than a uniform scale. Scaling the mesh here
-        // keeps the body, the clothes and the head in one space - without it the
-        // head dropped into the collar and the neck disappeared.
-        let n: usize = models
-            .iter_mut()
-            .map(|m| body::scale_vertices(m, s))
-            .sum();
-        log.push(format!(
-            "body      height {:+.0}% -> scale {s:.4} on {n} element(s)",
-            look.body_height * 100.0
-        ));
-    }
     if look.body_width != 0.0 {
         let weights = body::width_weights(look.body_width);
         let n: usize = models.iter_mut().map(|m| body::apply(m, &weights)).sum();
@@ -202,7 +186,7 @@ pub fn run(input: Input<'_>) -> Result<Exported, String> {
         let n = tpose::repair_arm_weights(&mut m, rig);
         log.push(format!("weights   moved the deltoid off the clavicle on {n} vertices"));
     }
-    let (final_sk, final_pose) = if tpose {
+    let (mut final_sk, final_pose) = if tpose {
         let t = tpose::to_t_pose_with(&skeleton, rig, pivot)
             .ok_or("could not compute a T-pose for this rig")?;
         m = t.rebake_mdl(&m);
@@ -210,6 +194,27 @@ pub fn run(input: Input<'_>) -> Result<Exported, String> {
     } else {
         (skeleton.clone(), Pose::compose(&skeleton, rig))
     };
+
+    // Body height is applied last, to the whole assembled avatar.
+    //
+    // It cannot be applied earlier. A scaled skeleton's world matrix is not a
+    // uniform scale - the rotation stays unit and only the translations shrink -
+    // so the head, which is placed by `body_pose * inverse(head_pose)`, came out
+    // a different size from the body it was joining. Scaling the merged mesh and
+    // the final skeleton together is one uniform transform applied once, which is
+    // what the slider means.
+    let mut final_pose = final_pose;
+    if look.body_height != 0.0 {
+        let s = body::apply_height(&mut final_sk, look.body_height);
+        let n = body::scale_vertices(&mut m, s);
+        // The pose is a world transform per bone; rebuild it from the scaled
+        // skeleton so the bind and the pose agree.
+        final_pose = Pose::compose(&final_sk, rig);
+        log.push(format!(
+            "body      height {:+.0}% -> scale {s:.4} on {n} element(s)",
+            look.body_height * 100.0
+        ));
+    }
 
     // Expressions: name the head's own morph targets and bind them to VRM
     // presets. One entry per hash, because elements share a target list and
