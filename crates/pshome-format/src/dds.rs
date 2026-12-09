@@ -292,9 +292,8 @@ mod tests {
         let mut block = [0u8; 8];
         block[0] = 255; // a0
         block[1] = 0; // a1
-        // 3-bit indices: texel0 = 0, texel1 = 1, texel7 = 7
+        // 3-bit indices: texel0 = 0 (already the default), texel1 = 1, texel7 = 7
         let mut bits: u64 = 0;
-        bits |= 0 << (3 * 0);
         bits |= 1 << (3 * 1);
         bits |= 7 << (3 * 7);
         for i in 0..6 {

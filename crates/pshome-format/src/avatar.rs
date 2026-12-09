@@ -44,6 +44,8 @@ fn next_tag(data: &[u8], pos: usize) -> bool {
 }
 
 // Legacy color vectors initialized by the executable at 0x134ad0..0x1351b8.
+// Values are data lifted from the binary, so `0.318` is a channel, not 1/pi.
+#[allow(clippy::approx_constant)]
 const LEGACY_COLORS: [[f32; 3]; 46] = [
     [0.7, 0.6, 0.4], [0.9, 0.8, 0.5], [0.3, 0.15, 0.1],
     [0.533, 0.289, 0.191], [0.05, 0.05, 0.05], [0.677, 0.306, 0.043],
