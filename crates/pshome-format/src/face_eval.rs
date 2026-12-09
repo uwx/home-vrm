@@ -144,7 +144,7 @@ impl FaceEval {
             scalars: vec![0.0; args.len().max(s.scalars)],
             angle: vec![[0.0; 4]; need(ArgKind::Angle)],
             trans: vec![[0.0; 4]; need(ArgKind::Translation)],
-            scale: vec![[0.0; 4]; need(ArgKind::Scale)],
+            scale: vec![[1.0; 4]; need(ArgKind::Scale)],
             joint_handle: match sex {
                 Sex::Male => data::MALE_HANDLES,
                 Sex::Female => data::FEMALE_HANDLES,
@@ -280,7 +280,15 @@ impl FaceEval {
                     b.rot = quat_mul(b.rot, q);
                 }
                 ArgKind::Translation => b.trans[comp.min(2)] = v,
-                ArgKind::Scale => b.scale[comp.min(2)] = v,
+                // A scale only means something about 1: the formulas that are
+                // genuine scales emit 1 + something (head width at +1 is 1.0286).
+                // A value at or near 0 is not a scale at all - it is another
+                // channel kind the descriptor table has not been labelled for, and
+                // assigning it collapses the bone's children. Arg 104's entry does
+                // exactly that (0.042 at v=0.21), which pinched the nose into a
+                // blade while leaving every other bone intact.
+                ArgKind::Scale if v > 0.5 => b.scale[comp.min(2)] = v,
+                ArgKind::Scale => {}
                 ArgKind::Scalar => continue,
             }
             touched.insert(bone);
@@ -788,6 +796,35 @@ mod tests {
                 assert!(v.abs() < 60.0, "arg {arg} at +1 produced {v}");
             }
         }
+    }
+
+    /// A scale channel must never collapse a bone.
+    ///
+    /// The formulas that emit a genuine scale return `1 + something` - head
+    /// width at +1 is 1.0286. Arg 104's entry instead produced 0.2 at +1 and
+    /// 0.042 at 0.21, which scaled `FACE_noseflare_mod` to a fifth and pinched
+    /// the nose into a blade. `apply_to_skeleton` now ignores a scale at or below
+    /// 0.5; this pins that a full-strength preset leaves the nose ridge intact.
+    #[test]
+    fn no_control_collapses_a_scale_below_half() {
+        let sex = Sex::Female;
+        let rig = crate::rig::Rig::for_avatar_id(0x8B2A7276).expect("female head rig");
+        let mut sk = crate::skn::parse_with_rig(
+            crate::builtin::head(crate::rig::Gender::Female),
+            rig,
+        )
+        .expect("head skeleton");
+        let mut f = FaceEval::new(sex);
+        // Preset 2's NoseWidth value, the one that used to collapse the bone.
+        f.set_scalar(104, 0.21);
+        f.evaluate(sex);
+        f.apply_to_skeleton(&mut sk, sex, rig);
+        let noseflare = rig.index_of("FACE_noseflare_mod").expect("bone");
+        assert!(
+            sk.bones[noseflare].scale[0] > 0.99,
+            "noseflare scaled to {}",
+            sk.bones[noseflare].scale[0]
+        );
     }
 
     /// A joint channel names its bone by `~CRC32` handle, not by record index.
