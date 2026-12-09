@@ -184,6 +184,7 @@ pub fn run(input: Input<'_>) -> Result<Exported, String> {
         parts.push(attached);
     }
 
+    // Diagnostic: fingerprint the attached head before merge.
     let mut m = outfit::merge(&parts, rig).map_err(|e| e.to_string())?;
 
     // A-pose -> T-pose. When raising about the arm joint, the deltoid weights move

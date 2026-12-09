@@ -551,10 +551,15 @@ function renderFaceControls(controls) {
 
 function applyPresetFace(values) {
   for (const [id, value] of values) {
-    state.creatorValues.set(id, value);
+    // Presets are stored on the expression set's -1..1 scale, while every slider
+    // and `creatorValues` use the menu's -100..100. Scaling here keeps one
+    // coordinate space downstream - without it the preset values were divided
+    // by 100 twice and every slider landed on 1.
+    const menu = Math.round(value * 100);
+    state.creatorValues.set(id, menu);
     const input = $(`#face-sliders input[data-control="${id}"]`);
     if (input) {
-      input.value = String(value);
+      input.value = String(menu);
       input.nextElementSibling.textContent = input.value;
     }
   }

@@ -27,6 +27,8 @@ pub struct Session {
     item_objects: Vec<String>,
 }
 
+
+
 #[wasm_bindgen]
 impl Session {
     #[wasm_bindgen(constructor)]
@@ -256,10 +258,17 @@ impl Session {
             let alpha = a.and_then(|a| {
                 tree.get(a).or_else(|| tree.get_by_suffix(a)).or_else(|| tree.get_by_name(a))
             });
+            // The mask ships inside the rig archive under
+            // `OBJECTS/<uuid>/.../TEXGEN/<name>.agf`, so the game path the caller
+            // builds needs the same suffix fallback as the colour maps. Looking it
+            // up exactly made every eyebrow layer silently vanish.
             let lookup_mask = |style: &str| -> Option<Vec<u8>> {
-                paint::brow_mask_paths(style)
-                    .into_iter()
-                    .find_map(|p| tree.get(&p).map(<[u8]>::to_vec))
+                paint::brow_mask_paths(style).into_iter().find_map(|p| {
+                    tree.get(&p)
+                        .or_else(|| tree.get_by_suffix(&p))
+                        .or_else(|| tree.get_by_name(&p))
+                        .map(<[u8]>::to_vec)
+                })
             };
             let lookup_makeup = |hash: u32| -> Option<Vec<u8>> {
                 cor.and_then(|b| b.read_hash(hash).ok().flatten())
@@ -299,6 +308,115 @@ impl Session {
         .map_err(|e| e.to_string())?;
         Ok(exported.glb)
     }
+
+    /// The evaluator's joint channels for a face setting, as JSON. Diagnostic:
+    /// the CLI prints the same list for the same input.
+    pub fn joint_channels(&self, opts_json: &str) -> String {
+        let o: Options = match serde_json::from_str(opts_json) {
+            Ok(o) => o,
+            Err(e) => return format!("err {e}"),
+        };
+        let sex = match o.gender.as_deref() {
+            Some("male") => pshome_format::face_eval::Sex::Male,
+            _ => pshome_format::face_eval::Sex::Female,
+        };
+        let rig: &'static pshome_format::rig::Rig = match o.gender.as_deref() {
+            Some("male") => &pshome_format::rig::MALE,
+            _ => &pshome_format::rig::FEMALE,
+        };
+        let hrig: &'static pshome_format::rig::Rig =
+            match pshome_format::rig::Rig::for_avatar_id(0x8B2A7276) {
+                Some(r) => r,
+                None => return "no head rig".into(),
+            };
+        let mut e = pshome_format::face_eval::FaceEval::new(sex);
+        for &(k, v) in &o.face {
+            e.set_scalar(k, v);
+        }
+        e.evaluate(sex);
+        let list: Vec<String> = e
+            .joint_channels(sex)
+            .into_iter()
+            .map(|(kind, h, c, v)| format!("{kind:?} {h} {c} {v:.6}"))
+            .collect();
+        let _ = rig;
+        let _ = hrig;
+        serde_json::to_string(&list).unwrap_or_default()
+    }
+
+    /// SHA-free fingerprint of the merged mesh's first positions, for comparing
+    /// the wasm pipeline against the CLI's on identical input.
+    pub fn vertex_signature(&self, opts_json: &str) -> String {
+        match self.build_inner(opts_json) {
+            Ok(glb) => {
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for b in &glb {
+                    h ^= *b as u64;
+                    h = h.wrapping_mul(0x0100_0000_01b3);
+                }
+                format!("{h:016x} len={}", glb.len())
+            }
+            Err(e) => format!("err {e}"),
+        }
+    }
+
+    /// The head skeleton after the joint deform, one line per bone, for comparing
+    /// against the CLI's.
+    pub fn deform_dump(&self, opts_json: &str) -> String {
+        let o: Options = match serde_json::from_str(opts_json) {
+            Ok(o) => o,
+            Err(e) => return format!("err {e}"),
+        };
+        let sex = match o.gender.as_deref() {
+            Some("male") => pshome_format::face_eval::Sex::Male,
+            _ => pshome_format::face_eval::Sex::Female,
+        };
+        let hbytes = match o.gender.as_deref() {
+            Some("male") => pshome_format::builtin::head(pshome_format::rig::Gender::Male),
+            _ => pshome_format::builtin::head(pshome_format::rig::Gender::Female),
+        };
+        let hrig: &'static pshome_format::rig::Rig = match pshome_format::skn::header_id(hbytes)
+            .ok()
+            .and_then(pshome_format::rig::Rig::for_avatar_id)
+        {
+            Some(r) => r,
+            None => return "no head rig".into(),
+        };
+        let mut hsk = match pshome_format::skn::parse_with_rig(hbytes, hrig) {
+            Ok(s) => s,
+            Err(e) => return format!("err {e}"),
+        };
+        let mut e = pshome_format::face_eval::FaceEval::new(sex);
+        for &(k, v) in &o.face {
+            e.set_scalar(k, v);
+        }
+        e.evaluate(sex);
+        e.apply_to_skeleton(&mut hsk, sex, hrig);
+        let mut out = Vec::new();
+        for (i, b) in hsk.bones.iter().enumerate() {
+            out.push(format!(
+                "{i} {} rot={:?} trans={:?} scale={:?}",
+                hrig.name(i),
+                b.rot,
+                b.trans,
+                b.scale
+            ));
+        }
+        out.join("\n")
+    }
+
+
+
+    /// The models loaded, as `skeleton_id: element vertex counts`.
+    pub fn model_names(&self) -> String {
+        let mut out = Vec::new();
+        for m in &self.models {
+            let counts: Vec<u32> = m.elements.iter().map(|e| e.num_vertices).collect();
+            out.push(format!("{:08X}: {:?}", m.skeleton_id, counts));
+        }
+        out.join("\n")
+    }
+
 }
 
 /// The build request, mirroring the server's JSON.

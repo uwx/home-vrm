@@ -10,7 +10,7 @@ mod textures;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use pshome_format::{builtin, catalogue, dds, depot, gltf, mdl, object, outfit, png, tpose, vrm};
+use pshome_format::{builtin, catalogue, dds, depot, gltf, mdl, object, png, tpose, vrm};
 use pshome_format::pose::Pose;
 use pshome_format::rig::{Gender, Rig, BODY_IDS};
 use pshome_format::skn;
