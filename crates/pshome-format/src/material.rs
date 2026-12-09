@@ -198,6 +198,18 @@ impl MaterialSpec {
         match (has_alpha_map, self.alpha) {
             (true, AlphaMode::Mask(r)) => AlphaMode::Mask(r),
             (true, _) => AlphaMode::Mask(0.5),
+            // A blend with no alpha map has nothing to be transparent with.
+            // Colour-map alpha in Home is *not* coverage - the high-top shoes
+            // pack a 99% "see through" DXT5 alpha that is specular data - so a
+            // material that blends without an alpha map is opaque in effect.
+            //
+            // glTF's BLEND would still cost the depth write, and that shows: a
+            // hand seen edge-on drew its far fingers over the near ones, because
+            // a blended primitive sorts as one unit instead of per pixel. The
+            // game writes depth for these materials, so opaque is what it looks
+            // like. Hair, which really does feather, has an alpha map and is
+            // unaffected.
+            (false, AlphaMode::Blend) => AlphaMode::Opaque,
             (false, a) => a,
         }
     }
@@ -367,13 +379,16 @@ mod tests {
         assert_eq!(spec_with(AlphaMode::Mask(0.3)).alpha_with_map(false), AlphaMode::Mask(0.3));
     }
 
-    /// Without a map the render state alone decides. Colour-map alpha on opaque
-    /// materials is *not* transparency in Home: high-top shoes carry a 99% "see
-    /// through" DXT5 alpha that is packed specular data.
+    /// Without an alpha map there is nothing to blend by, so a blend state
+    /// collapses to opaque. Colour-map alpha in Home is *not* transparency: the
+    /// high-top shoes carry a 99% "see through" DXT5 alpha that is packed
+    /// specular data. Keeping BLEND there only loses the depth write, which sorts
+    /// a closed mesh against itself - a hand edge-on drew far fingers over near.
     #[test]
-    fn without_a_map_the_render_state_decides() {
-        for a in [AlphaMode::Opaque, AlphaMode::Blend, AlphaMode::Mask(0.4)] {
-            assert_eq!(spec_with(a).alpha_with_map(false), a);
-        }
+    fn without_a_map_a_blend_is_opaque() {
+        assert_eq!(spec_with(AlphaMode::Blend).alpha_with_map(false), AlphaMode::Opaque);
+        // The rest are untouched.
+        assert_eq!(spec_with(AlphaMode::Opaque).alpha_with_map(false), AlphaMode::Opaque);
+        assert_eq!(spec_with(AlphaMode::Mask(0.4)).alpha_with_map(false), AlphaMode::Mask(0.4));
     }
 }
